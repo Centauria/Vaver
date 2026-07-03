@@ -1,0 +1,32 @@
+[project]
+name = "vaver"
+version = "0.1.0"
+description = "MIDI and audio I/O for the M-VAVE FM1 controller"
+readme = "README.md"
+authors = [
+    { name = "ctr", email = "chentairan@medeli.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mido>=1.3",
+    "python-rtmidi>=1.5",
+    "sounddevice>=0.5",
+    "numpy>=1.24",
+    "soundfile>=0.12",
+    "click>=8.1",
+    "librosa>=0.10",
+]
+
+[project.scripts]
+vaver = "vaver.cli:cli"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]
