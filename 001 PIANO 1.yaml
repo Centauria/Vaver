@@ -1,0 +1,173 @@
+OP1:
+  Rate 1: 99
+  Rate 2: 0
+  Rate 3: 25
+  Rate 4: 0
+  Level 1: 99
+  Level 2: 75
+  Level 3: 0
+  Level 4: 0
+  Detune: -1
+  FreqCoarse: 1
+  FreqFine: 0
+  OscMode: Ratio
+  A ModSense: 0
+  KeyVelocity: 0
+  Out Level: 82
+  L Depth: 0
+  R Depth: 10
+  BreakPoint: A-1
+  L Curve: -LN
+  R Curve: -LN
+  RateScale: 5
+OP2:
+  Rate 1: 81
+  Rate 2: 58
+  Rate 3: 36
+  Rate 4: 39
+  Level 1: 99
+  Level 2: 14
+  Level 3: 0
+  Level 4: 0
+  Detune: -1
+  FreqCoarse: 1
+  FreqFine: 58
+  OscMode: Ratio
+  A ModSense: 0
+  KeyVelocity: 1
+  Out Level: 93
+  L Depth: 0
+  R Depth: 66
+  BreakPoint: A3
+  L Curve: -LN
+  R Curve: -LN
+  RateScale: 5
+OP3:
+  Rate 1: 81
+  Rate 2: 23
+  Rate 3: 22
+  Rate 4: 45
+  Level 1: 99
+  Level 2: 78
+  Level 3: 0
+  Level 4: 0
+  Detune: 1
+  FreqCoarse: 1
+  FreqFine: 0
+  OscMode: Ratio
+  A ModSense: 0
+  KeyVelocity: 2
+  Out Level: 99
+  L Depth: 0
+  R Depth: 0
+  BreakPoint: A-1
+  L Curve: -LN
+  R Curve: -LN
+  RateScale: 5
+OP4:
+  Rate 1: 81
+  Rate 2: 25
+  Rate 3: 25
+  Rate 4: 14
+  Level 1: 99
+  Level 2: 99
+  Level 3: 99
+  Level 4: 0
+  Detune: 0
+  FreqCoarse: 3
+  FreqFine: 0
+  OscMode: Ratio
+  A ModSense: 0
+  KeyVelocity: 0
+  Out Level: 57
+  L Depth: 32
+  R Depth: 74
+  BreakPoint: G#2
+  L Curve: +EX
+  R Curve: -LN
+  RateScale: 5
+OP5:
+  Rate 1: 99
+  Rate 2: 0
+  Rate 3: 25
+  Rate 4: 0
+  Level 1: 99
+  Level 2: 75
+  Level 3: 0
+  Level 4: 0
+  Detune: 2
+  FreqCoarse: 1
+  FreqFine: 0
+  OscMode: Ratio
+  A ModSense: 0
+  KeyVelocity: 0
+  Out Level: 87
+  L Depth: 0
+  R Depth: 13
+  BreakPoint: A-1
+  L Curve: -LN
+  R Curve: -LN
+  RateScale: 5
+OP6:
+  Rate 1: 81
+  Rate 2: 25
+  Rate 3: 20
+  Rate 4: 48
+  Level 1: 99
+  Level 2: 82
+  Level 3: 0
+  Level 4: 0
+  Detune: -2
+  FreqCoarse: 1
+  FreqFine: 0
+  OscMode: Ratio
+  A ModSense: 0
+  KeyVelocity: 2
+  Out Level: 99
+  L Depth: 85
+  R Depth: 0
+  BreakPoint: A-1
+  L Curve: +EX
+  R Curve: -LN
+  RateScale: 4
+PIT:
+  Rate 1: 94
+  Rate 2: 67
+  Rate 3: 95
+  Rate 4: 60
+  Level 1: 50
+  Level 2: 50
+  Level 3: 50
+  Level 4: 50
+GLO:
+  Algorithm: 19
+  Feedback: 6
+  Osc Sync: ON
+  Transpose: 24
+LFO:
+  Wave: Triangle
+  Speed: 35
+  PMD: 0
+  AMD: 0
+  Delay: 0
+  Pitch Sens: 4
+  LFO Sync: OFF
+  Osc Sync: ON
+ENV:
+  Attack: 0
+  Decay: 0
+  Sustain: 0
+  Release: 0
+FX:
+  Filter:
+    Enabled: OFF
+  Reverb:
+    Enabled: OFF
+  Delay:
+    Enabled: OFF
+  Distortion:
+    Enabled: OFF
+  Chorus:
+    Enabled: OFF
+  Phaser:
+    Enabled: OFF
