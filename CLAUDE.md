@@ -118,13 +118,112 @@ synth = DX7Synth(load_yaml_voice('128 SINE.yaml'))
 audio = synth.render(60, 100, output_gain=0.08, note_off_time=1.5, duration=2.0)
 ```
 
-### MATLAB 分析
-```matlab
-read_calibration
+## CLI 参考
+
+所有命令通过 `uv run vaver <command>` 调用。
+
+### 设备管理
+
+```bash
+uv run vaver list-devices
 ```
+列出所有 MIDI 输入/输出端口和音频设备，并自动检测 FM-1。
+
+### MIDI 发送
+
+```bash
+# 发送单个音符
+uv run vaver send-note C4 -v 100 -d 2.0
+uv run vaver send-note 60 --velocity 100 --duration 2.0 --channel 1 --midi-device "FM-1 Midi 4"
+
+# 发送 CC（支持名称或编号）
+uv run vaver send-cc 7 100
+uv run vaver send-cc MODULATION 100
+
+# 发送 Program Change
+uv run vaver send-pc 127
+
+# 发送 Algorithm
+uv run vaver send-algo 19
+
+# 发送任意 DX7 SysEx 参数（先载入 preset 再发 param）
+uv run vaver send-param 11 0    # L Curve = -LN
+uv run vaver send-param 116 2   # OP6 L Curve = +LN
+uv run vaver send-param --no-preset 134 5   # 跳过 preset 重载
+```
+
+### 音频录制
+
+```bash
+# 基础录音
+uv run vaver record output.wav -d 5.0
+
+# 录音 + 同时发送音符
+uv run vaver record output.wav -d 2.0 -n C4 -v 100
+
+# 录音 + CC
+uv run vaver record output.wav -d 2.0 -n C4 --cc "MODULATION=100" --cc "VOLUME=100"
+
+# 指定设备
+uv run vaver record output.wav -d 2.0 -n C4 -m "FM-1 Midi 4" -dev 1
+
+# 手动停止（不指定 -d）
+uv run vaver record output.wav -n C4
+```
+
+### Session（一次性录音）
+
+```bash
+# 发送音符 → 录音 → 自动停止
+uv run vaver session session.wav -n C4 -d 5.0
+```
+
+### 测试套件（`vaver test`）
+
+```bash
+# 被动侦听 MIDI 消息（调试用）
+uv run vaver test listen -d 30 -o results/listen.csv
+
+# Program Change 测试
+uv run vaver test pc --sample "0,1,127" --all --record-dir recordings/
+
+# CC 粗扫（0-127）
+uv run vaver test cc coarse --auto --record-dir recordings/
+
+# CC 细扫（指定编号）
+uv run vaver test cc fine 20,21,45 --points 9 --record-dir recordings/
+
+# CC 14bit 验证
+uv run vaver test cc 14bit 20,21
+
+# SysEx 协议探测
+uv run vaver test sysex --dx7-dump -m "FM-1 Midi 4"
+
+# 全参数自动化测试（156 params + 频谱分析）
+uv run vaver test sysex-params --from-param 0 --to-param 155
+uv run vaver test sysex-params --yaml "128 SINE.yaml" --from-param 105 --to-param 125
+
+# 禁用 simulator 对照
+uv run vaver test sysex-params --no-sim
+
+# CSV 结果固化
+uv run vaver test promote results/cc_fine.csv --target src/vaver/midi/fm1_params.py
+uv run vaver test promote results/sysex.csv --target src/vaver/midi/fm1_params.py --dry-run
+```
+
+### 全局选项
+
+| 选项 | 说明 |
+|------|------|
+| `--midi-device, -m` | MIDI 输出端口名（省略则自动检测 FM-1） |
+| `--midi-channel, -c` | MIDI 通道（默认 1） |
+| `--audio-device, -a` | 音频设备索引（省略则自动检测 FM-1） |
+| `--sample-rate, -sr` | 采样率（默认 44100） |
+| `--channels, -ch` | 声道数（默认 2） |
 
 ## 待办
 
+- [x] 确认 L/R Curve 屏幕显示：LN=Linear, EX=Exponential，所有 6 OP 已验证
 - [ ] 更新 simulator envelope model（Rate 新表 + R4 hold+decay）
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
