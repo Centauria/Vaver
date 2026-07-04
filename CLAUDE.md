@@ -64,8 +64,8 @@ vaver/
 
 ### 2. Envelope 校准（最新）
 
-**Level 映射（反转！）**：
-- L=0 = 最大振幅，L=99 = 最小振幅
+**Level 映射（标准 DX7）**：
+- L=0 = 最小振幅，L=99 = 最大振幅
 - L1 峰值：L1=99 → 0.059，L1=80 → 0.012，L1=60 → 0.002
 - L2/L3/L4 低值平台（0-60 ≈ 0.002），高值快速上升（99 → 0.04-0.06）
 
@@ -120,7 +120,7 @@ read_calibration
 
 ## 待办
 
-- [ ] 更新 simulator envelope model（Level 反转 + Rate 新表 + R4 hold+decay）
+- [ ] 更新 simulator envelope model（Rate 新表 + R4 hold+decay）
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
 - [ ] 优化 L2/L3/L4 测量（减少噪声）
