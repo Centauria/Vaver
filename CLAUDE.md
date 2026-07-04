@@ -78,6 +78,11 @@ vaver/
 - L4≠0 时声音永远不停（sustain forever）
 - FM-1 不能通过改 L4 停止已发声的音，必须 `PC#0 → PC#127` 切换 preset
 
+**音阶曲线（L Curve / R Curve）**：
+- 屏幕显示：**LN** = Linear（线性），**EX** = Exponential（指数）
+- 四个选项：`-LN`(0), `-EX`(1), `+LN`(2), `+EX`(3)
+- 所有 6 个 OP 已验证，屏幕响应与 SysEx 发送一致
+
 ### 3. Simulator 实现
 - `src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器
 - `DX7Synth.render()` 输出 float32 WAV

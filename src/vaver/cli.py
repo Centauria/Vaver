@@ -121,6 +121,33 @@ def send_algo_cmd(algorithm: int, channel: int, midi_device: str | None):
         click.echo(f"Sent Algorithm={algorithm} ch={channel}")
 
 
+@cli.command("send-param")
+@click.argument("param", type=int)
+@click.argument("value", type=click.IntRange(0, 127))
+@click.option("--channel", "-c", default=1, show_default=True, type=click.IntRange(1, 16))
+@click.option("--midi-device", "-m", default=None)
+@click.option("--preset", "-p", default=127, show_default=True, type=click.IntRange(0, 127),
+              help="Load this preset first to establish a clean base state")
+@click.option("--no-preset", is_flag=True, help="Skip preset reload")
+def send_param_cmd(param: int, value: int, channel: int, midi_device: str | None,
+                   preset: int, no_preset: bool):
+    """Send a single DX7 SysEx parameter to FM-1.
+
+    First reloads preset 127 (or --preset) to clear any previous state,
+    then sends PARAM=VALUE.  Watch the FM-1 screen for the change.
+    """
+    if not 0 <= param <= 155:
+        raise click.BadParameter(f"DX7 param must be 0-155, got {param}")
+    with MidiPort(channel=channel) as midi:
+        midi.open_output(midi_device)
+        if not no_preset:
+            midi.send_pc(preset)
+            click.echo(f"Loaded preset {preset} to clear state")
+            time.sleep(2.0)
+        midi.send_dx7_param(param, value)
+        click.echo(f"Sent param {param}={value} ch={channel}  -- check FM-1 screen!")
+
+
 @cli.command("record")
 @click.argument("output", default="output.wav", type=click.Path())
 @click.option("--sample-rate", "-sr", default=44100, show_default=True, type=int)

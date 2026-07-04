@@ -118,15 +118,15 @@ OP6:
   Level 3: 0
   Level 4: 0
   Detune: 0
-  FreqCoarse: 1
+  FreqCoarse: 16
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
   KeyVelocity: 0
   Out Level: 99
   L Depth: 0
-  R Depth: 14
-  BreakPoint: C2
+  R Depth: 0
+  BreakPoint: A-1
   L Curve: +EX
   R Curve: +EX
   RateScale: 0
