@@ -74,6 +74,14 @@ def main() -> None:
     parser.add_argument("--sr", type=int, default=44100)
     parser.add_argument("--duration", type=float, default=2.5)
     parser.add_argument("--note-off-time", type=float, default=0.7)
+    parser.add_argument("--r1", type=int, default=50, help="OP6 Rate 1 (0-99)")
+    parser.add_argument("--l1", type=int, default=99, help="OP6 Level 1 (0-99)")
+    parser.add_argument("--r2", type=int, default=99, help="OP6 Rate 2 (0-99)")
+    parser.add_argument("--l2", type=int, default=0, help="OP6 Level 2 (0-99)")
+    parser.add_argument("--r3", type=int, default=0, help="OP6 Rate 3 (0-99)")
+    parser.add_argument("--l3", type=int, default=0, help="OP6 Level 3 (0-99)")
+    parser.add_argument("--r4", type=int, default=0, help="OP6 Rate 4 (0-99)")
+    parser.add_argument("--l4", type=int, default=0, help="OP6 Level 4 (0-99)")
     args = parser.parse_args()
 
     curve_names = ["nLN", "nEX", "pLN", "pEX"]
@@ -119,14 +127,27 @@ def main() -> None:
 
                 voice = load_yaml_voice(yaml_path)
                 dx7_op1_base = _OP_BASE[1]  # OP6 = screen OP6 = DX7 OP1
-                voice[dx7_op1_base + 16] = args.out_level & 0x7F
-                voice[dx7_op1_base + 10] = args.r_depth & 0x7F
-                voice[dx7_op1_base + 12] = curve_val & 0x03
-                voice[dx7_op1_base + 11] = 0 & 0x03
-                voice[dx7_op1_base + 20] = 0 & 0x07
-
-                # Send modified params
                 base = dx7_op1_base
+
+                # Envelope params (make attack visible: slow rise, fast decay to silence)
+                midi.send_dx7_param(base + 0, args.r1)   # R1
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 4, args.l1)   # L1
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 1, args.r2)   # R2
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 5, args.l2)   # L2
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 2, args.r3)   # R3
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 6, args.l3)   # L3
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 3, args.r4)   # R4
+                time.sleep(0.35)
+                midi.send_dx7_param(base + 7, args.l4)   # L4
+                time.sleep(0.35)
+
+                # Level scaling params
                 midi.send_dx7_param(base + 16, args.out_level)  # Out Level
                 time.sleep(0.35)
                 midi.send_dx7_param(base + 10, args.r_depth)    # R Depth
@@ -138,7 +159,9 @@ def main() -> None:
                 midi.send_dx7_param(base + 20, 0)               # RateScale
                 time.sleep(0.5)
 
-                print(f"  Params sent: OL={args.out_level} RD={args.r_depth} RCurve={curve_val}")
+                print(f"  Env: R1={args.r1} L1={args.l1} R2={args.r2} L2={args.l2} "
+                      f"R3={args.r3} L3={args.l3} R4={args.r4} L4={args.l4}")
+                print(f"  Level: OL={args.out_level} RD={args.r_depth} RCurve={curve_val}")
                 print(f"  Recording {args.duration}s...")
 
                 frames = record_note(
