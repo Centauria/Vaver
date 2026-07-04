@@ -392,6 +392,36 @@ def test_sysex_cmd(dx7_dump: bool, midi_device: str | None,
                    audio_device=audio_device, record_dir=record_dir)
 
 
+@test_group.command("sysex-params")
+@click.option("--yaml", "yaml_path", default="001 PIANO 1.yaml",
+              show_default=True, help="Baseline YAML voice file")
+@click.option("--from-param", default=0, show_default=True, type=int,
+              help="Start from this DX7 param number")
+@click.option("--to-param", default=155, show_default=True, type=int,
+              help="End at this DX7 param number")
+@click.option("--no-sim", is_flag=True, help="Disable simulator comparison")
+@click.option("--record-dir", default="recordings/sysex_params/", show_default=True)
+@click.option("--midi-device", "-m", default=None)
+@click.option("--audio-device", "-a", default=None, type=int)
+@click.option("--sr", default=44100, show_default=True, type=int)
+def test_sysex_params_cmd(yaml_path: str, from_param: int, to_param: int,
+                          no_sim: bool, record_dir: str,
+                          midi_device: str | None, audio_device: int | None,
+                          sr: int):
+    """阶段三增强：全自动 SysEX 参数验证（含 FM 模拟器对照）。"""
+    from vaver.test.sysex_params import run_sysex_param_test
+    run_sysex_param_test(
+        yaml_path=yaml_path,
+        from_param=from_param,
+        to_param=to_param,
+        record_dir=record_dir,
+        midi_device=midi_device,
+        audio_device=audio_device,
+        use_sim=not no_sim,
+        sr=sr,
+    )
+
+
 @test_group.command("promote")
 @click.argument("csv_file", required=True, type=click.Path(exists=True))
 @click.option("--target", required=True, type=click.Path(), help="输出文件路径")
