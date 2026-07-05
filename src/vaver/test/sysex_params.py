@@ -1059,8 +1059,8 @@ class _Env:
             # Attack
             if rate_raw == 99 and R1_99_ATTACK_CURVE:
                 # HW attack: ~3.5ms delay, peak at ~8ms
-                self.attack_tau_ms = 0.8
-                self.attack_delay_ms = 3.5
+                self.attack_tau_ms = 0.4
+                self.attack_delay_ms = 3.3
                 self.attack_samples = 0
                 self.inc = 0.0
                 self.decay_factor = 0.99
