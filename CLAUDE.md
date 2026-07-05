@@ -2,7 +2,11 @@
 
 ## 项目概述
 
-Vaver 是一个用于校准和测试 **M-VAVE FM-1** 硬件 FM 合成器的 Python 工具包。FM-1 是一款预算 DX7 风格合成器，通过 MIDI SysEx 可编程。项目目标：
+Vaver 是一个用于校准和测试 **M-VAVE FM-1** 硬件 FM 合成器的 Python 工具包。FM-1 是一款预算 DX7 风格合成器，通过 MIDI SysEx 可编程。
+
+**最终目标**：精准测定 FM-1 合成器的包络特性（Level → amplitude, Rate → time）并在模拟器中实现。
+
+项目阶段：
 
 1. **逆向工程** FM-1 的 MIDI 协议（SysEx parameter change）
 2. **校准** FM-1 的 6 个 operator × 4-stage envelope（Rate/Level）
@@ -62,43 +66,98 @@ vaver/
 - **可靠写入方式**：`send_pc(127)` + `send_dx7_param(n, v)`，每个 param 间隔 300ms+
 - **OP 编号反转**：FM-1 屏幕 OP(N) = DX7 param for OP(7-N)
 
-### 2. Envelope 校准（最新）
+### 2. Envelope 校准（2026-07-05 更新）
 
-**Level 映射（标准 DX7）**：
-- L=0 = 最小振幅，L=99 = 最大振幅
-- L1 峰值：L1=99 → 0.059，L1=80 → 0.012，L1=60 → 0.002
-- L2/L3/L4 低值平台（0-60 ≈ 0.002），高值快速上升（99 → 0.04-0.06）
+**校准脚本**：`scripts/calibrate_eg.py`（取代旧 calibrate_full2.py / calibrate_levels*.py 等）
 
-**Rate 映射**：
-- R1：hardware 比旧表快 26x（R1=99: 1.8ms vs 旧表 48ms）
-- R2/R3：0-30 平台期（~1.04s），40+ 才开始加速
-- R4：0-30 长 hold（>1s），40+ 才开始 release
+#### 测量方法
 
-**关键硬件特性**：
-- L4≠0 时声音永远不停（sustain forever）
-- FM-1 不能通过改 L4 停止已发声的音，必须 `PC#0 → PC#127` 切换 preset
+每个 phase 用最优条件隔离目标参数：
 
-**音阶曲线（L Curve / R Curve）**：
-- 屏幕显示：**LN** = Linear（线性），**EX** = Exponential（指数）
-- 四个选项：`-LN`(0), `-EX`(1), `+LN`(2), `+EX`(3)
-- 所有 6 个 OP 已验证，屏幕响应与 SysEx 发送一致
+| Phase | 方法 | 关键 |
+|-------|------|------|
+| `levels` | L1=L2=L3=X, R2=R3=R4=0 → 攻到 X 后永久 hold | 统一映射，不再分 L1/L2/L3/L4 四张表 |
+| `r1` | R2=0, L2=99 → attack 完 sustain，不被 R2 截断 peak | 旧方法 R2=99,L2=0 会截断 attack peak |
+| `r2` | R1=99 L1=99 R2=X L2=50, 测量到达 50% peak 时间 | 即半衰期 `T_half` |
+| `r3` | 同 R2，skip decay1（R2=99 L2=99） | |
+| `r4` | R2=0 维持 sustain，note_off 后测到 10% sustain 时间 | = `T_10`，需转为半衰期 |
+| `outlevel` | R2=0 维持 sustain，扫 OL 0-99 | |
+
+#### Level 映射（dB-linear 拟合）
+
+L1-L4 共用一个 0→99 映射。拟合公式：
+
+```
+amp = amp_ref * 10^((L - 99) * slope)
+  ≈ LEVEL_TABLE[L] * (outlevel / 127)
+```
+
+实测值（OL=99，稳态 RMS）：
+| L | amp |
+|---|-----|
+| 0 | ~0.000010 |
+| 50 | ~0.000801 |
+| 99 | ~0.054274 |
+
+拟合系数：`amp_ref ≈ 0.0544`, `slope ≈ 0.0378` (≈0.76 dB/step)
+
+#### Rate 映射（半衰期拟合）
+
+拟合公式：`time_ms = a * exp(-b * R) + c`
+
+| Rate | R1 (rise ms) | R2 (half-life ms) | R3 (half-life ms) | R4 (t10 ms) |
+|------|-------------|-------------------|-------------------|-------------|
+| 0 | — | ~9999 | ~9999 | ~999000 |
+| 30 | 955 | 315 | 568 | 2187 |
+| 50 | 100 | 42 | 46 | 258 |
+| 70 | 12 | 11 | 12 | 71 |
+| 99 | 2.5 | 0.8 | 1.3 | 42 |
+
+**关键发现**：
+- R2/R3 有低 rate 平台：0-15 几乎无变化（>1s），20+ 开始加速
+- R4 有 hold 阶段：0-25 长 hold（>4s），25+ 才 release
+- R1=99 实测 2.5ms（比旧 1.2ms 准确，旧值被 R2=99 截断）
+
+#### 数据文件
+- `results/eg_calibration/*.csv` — 最新测量数据
+- `results/eg_calibration/hw_C4.wav` — 实机录音（128 SINE, C4）
+- `results/eg_calibration/sim_C4.wav` — 模拟器输出（同参数）
 
 ### 3. Simulator 实现
-- `src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器
-- `DX7Synth.render()` 输出 float32 WAV
-- `_Env` class 实现 4-stage envelope with calibrated tables
-- 当前状态：Release cosine 0.94，Full cosine 0.19（持续改进中）
+
+`src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器。
+
+`_Env` class 模型：
+- **Attack**：线性斜坡，rise time 从 R1_ATTACK_TABLE 查表
+- **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
+- **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
+- **Release**（note_off 触发）：指数衰减，半衰期 = R4_TIME_TABLE / 3.3219
+- **Level 映射**：统一 `LEVEL_TABLE`（dB-linear，所有 L1-L4 共用）
+
+已知问题：
+- Attack: 模拟器较快（~2.5ms vs 实机 ~5ms at R1=99）
+- Release: 模拟器偏快，实机衰减更慢
+- Rate Scaling 未实现（128 SINE 的 RateScale=0 不影响）
+
+#### 校准—模拟器闭环
+
+```
+scripts/calibrate_eg.py --phase all    # 测量硬件
+scripts/calibrate_eg.py --phase update  # 生成 envelope_data.py
+# 渲染对比: DX7Synth.render() → sim_C4.wav
+# 实机录音: vaver record → hw_C4.wav
+```
 
 ## 关键文件说明
 
 | 文件 | 用途 |
 |------|------|
 | `src/vaver/test/sysex_params.py` | Core: DX7Synth, _Env, run_sysex_param_test |
-| `src/vaver/test/envelope_data.py` | Hardware-calibrated lookup tables |
+| `src/vaver/test/envelope_data.py` | Hardware-calibrated lookup tables (R1-R4, L1-L4) |
 | `docs/findings.md` | All discoveries & calibration data |
-| `results/envelope_calibration.csv` | Latest R1-R4/L1-L4 measurements |
+| `results/eg_calibration/*.csv` | Latest R1-R4/L1-L4 measurement data |
 | `results/read_calibration.m` | MATLAB reader/plotter |
-| `scripts/calibrate_full2.py` | Latest full calibration script |
+| `scripts/calibrate_eg.py` | Unified calibration script (replaces calibrate_full2.py)
 
 ## 使用方式
 
@@ -224,8 +283,11 @@ uv run vaver test promote results/sysex.csv --target src/vaver/midi/fm1_params.p
 ## 待办
 
 - [x] 确认 L/R Curve 屏幕显示：LN=Linear, EX=Exponential，所有 6 OP 已验证
-- [ ] 更新 simulator envelope model（Rate 新表 + R4 hold+decay）
+- [x] 更新 simulator envelope model（sustain phase, half-life decay, unified levels）
+- [x] 统一 Level 映射（不再分 L1/L2/L3/L4 四张表）
+- [ ] 修复 attack 时间偏差（SIM 2.5ms vs HW ~5ms at R1=99）
+- [ ] 修复 release 衰减速度（SIM 偏快）
+- [ ] 实现 Rate Scaling
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
-- [ ] 优化 L2/L3/L4 测量（减少噪声）
 - [ ] 生成 `src/vaver/midi/fm1_params.py` 常量文件
