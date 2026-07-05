@@ -71,22 +71,22 @@ vaver/
 - **可靠写入方式**：`send_pc(127)` + `send_dx7_param(n, v)`，每个 param 间隔 300ms+
 - **OP 编号反转**：FM-1 屏幕 OP(N) = DX7 param for OP(7-N)
 
-### 2. Envelope 校准（2026-07-05 更新）
+### 2. Envelope 校准（2026-07-05 重新校准）
 
-**校准脚本**：`scripts/calibrate_eg.py`（取代旧 calibrate_full2.py / calibrate_levels*.py 等）
+**校准脚本**：`scripts/calibrate_eg.py`（新增 Phase 0-4）
 
-#### 测量方法
+#### 测量方法（改进版）
 
-每个 phase 用最优条件隔离目标参数：
+用 RMS 包络（0.5ms 窗口）+ onset 检测替代旧版 128-sample 平滑：
 
 | Phase | 方法 | 关键 |
 |-------|------|------|
-| `levels` | L1=L2=L3=X, R2=R3=R4=0 → 攻到 X 后永久 hold | 统一映射，不再分 L1/L2/L3/L4 四张表 |
-| `r1` | R2=0, L2=99 → attack 完 sustain，不被 R2 截断 peak | 旧方法 R2=99,L2=0 会截断 attack peak |
-| `r2` | R1=99 L1=99 R2=X L2=50, 测量到达 50% peak 时间 | 即半衰期 `T_half` |
-| `r3` | 同 R2，skip decay1（R2=99 L2=99） | |
-| `r4` | R2=0 维持 sustain，note_off 后测到 10% sustain 时间 | = `T_10`，需转为半衰期 |
-| `outlevel` | R2=0 维持 sustain，扫 OL 0-99 | |
+| `levels` | L1=L2=L3=X, R2=R3=R4=0 → 稳态 hold | 统一 LEVEL_TABLE，L1-L4 共用 |
+| `r1Full` | R1 0-99 step 1, R2=0, L2=99 → 100 点 sweep | RMS 提取 10-90% rise time |
+| `r2Grid` | R1=99,L1=99, R2×L2 网格 (10 R2 × 4 L2) | 验证指数衰减+目标独立性 |
+| `r2L0` | R2×L2=0, 三种 R3 配置 | 验证 L=0 非特殊行为 |
+| `r4Full` | R4 0-99, R2=0 维持 sustain, note_off | T10 测量 |
+| `shape128` | 128 SINE OP6 参数完整录制 | ground truth 对照 |
 
 #### Level 映射（dB-linear 拟合）
 
@@ -106,27 +106,45 @@ amp = amp_ref * 10^((L - 99) * slope)
 
 拟合系数：`amp_ref ≈ 0.0544`, `slope ≈ 0.0378` (≈0.76 dB/step)
 
-#### Rate 映射（半衰期拟合）
+#### Rate 映射（**2026-07-05 修正版** — 旧表误差 100x）
 
-拟合公式：`time_ms = a * exp(-b * R) + c`
+**R1 Attack**（10-90% rise time, RMS 包络）：
 
-| Rate | R1 (rise ms) | R2 (half-life ms) | R3 (half-life ms) | R4 (t10 ms) |
-|------|-------------|-------------------|-------------------|-------------|
-| 0 | — | ~9999 | ~9999 | ~999000 |
-| 30 | 955 | 315 | 568 | 2187 |
-| 50 | 100 | 42 | 46 | 258 |
-| 70 | 12 | 11 | 12 | 71 |
-| 99 | 2.5 | 0.8 | 1.3 | 42 |
+| R1 | rise ms |
+|-----|---------|
+| 0-32 | 未测（需更长录音） |
+| 33 | 278 |
+| 50 | 145 |
+| 70 | 12 |
+| 85 | 1.6 |
+| 86-99 | 0.6（RMS 窗限） |
+
+**R2/R3 Decay**（半衰期 ms，独立于 target level）：
+
+| R2 | half-life |
+|-----|-----------|
+| 0-40 | ~40ms（平台区） |
+| 50 | 30ms |
+| 60 | 18ms |
+| 70 | 10ms |
+| 80 | 3ms |
+| 90 | 1.2ms |
+| 99 | 0.5ms |
 
 **关键发现**：
-- R2/R3 有低 rate 平台：0-15 几乎无变化（>1s），20+ 开始加速
-- R4 有 hold 阶段：0-25 长 hold（>4s），25+ 才 release
-- R1=99 实测 2.5ms（比旧 1.2ms 准确，旧值被 R2=99 截断）
+- **R2=10 半衰期 40ms（旧表说 4261ms，差 100x）**
+- 衰减是纯指数 → 半衰期与 L2 target 无关（L2=25/50/75 结果一致）
+- **L=0 不是特殊行为**（与 L>0 相同的半衰期）
+- Attack 时间依赖 target level（R1×L1 交互确认）
+- R1=0-32 未测（6s 录音不够长，探测窗限制）
+
+**128 SINE 实测**：t=5ms 到 peak，t=50ms 衰减到半，**t=100ms 已衰到底噪**。旧模型以为 sustain 在 80%，实机 sustain 在 ~8%（噪声地板）。
 
 #### 数据文件
-- `results/eg_calibration/*.csv` — 最新测量数据
-- `results/eg_calibration/hw_C4.wav` — 实机录音（128 SINE, C4）
-- `results/eg_calibration/sim_C4.wav` — 模拟器输出（同参数）
+- `results/eg_calibration/r1_full.csv` — R1 0-99 高精度 sweep
+- `results/eg_calibration/r2_grid.csv` — R2×L2 网格
+- `results/eg_calibration/shape128_hw.wav` — 最新 128 SINE HW 录制
+- `results/eg_calibration/sim_C4.wav` — 修正版模拟器输出
 
 ### 3. Simulator 实现
 
