@@ -1008,8 +1008,20 @@ class _Env:
 
     def note_off(self) -> None:
         """Trigger release phase — preserve current level, decay to L4."""
-        if self.ix < 4:
+        if self.ix < 3:
+            # In attack/decay: jump to release
             self._advance(3)
+        elif self.ix == 4:
+            # In sustain (ix=4): start release from current level
+            self.ix = 3
+            rate_raw = self.rates[3]
+            t10_ms = interpolate_table(rate_raw, R4_TIME_TABLE)
+            half_life_ms = t10_ms / 3.3219
+            half_life_samples = max(1, int(half_life_ms * self.sr / 1000))
+            self.decay_factor = 0.5 ** (1.0 / half_life_samples)
+            self.target = self._level_to_amp(min(99, max(0, self.levels[3])))
+            self.rising = self.target > self.level
+        # If ix == 3 already, release is already active
 
     def _level_to_amp(self, level_param: int) -> float:
         """Level (0-99) -> amplitude via unified calibrated table."""
@@ -1029,8 +1041,10 @@ class _Env:
 
         if newix == 0:
             # Attack: linear ramp, rise time from calibration table
-            time_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-            time_samples = max(1, int(time_ms * self.sr / 1000))
+            # R1_ATTACK_TABLE stores 10-90% rise time.
+            # For linear ramp, total = rise_time / 0.8
+            rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
+            time_samples = max(1, int(rise_10_90_ms * self.sr / 1000 / 0.8))
             self.inc = self.target / time_samples
             self.decay_factor = 0.99
         else:
