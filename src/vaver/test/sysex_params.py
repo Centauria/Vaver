@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from vaver.test.envelope_data import (
-    get_r1_attack_samples, get_r2_sustain, get_r3_sustain, get_r4_release_params,
+    LEVEL_TABLE,
+    interpolate_table,
+    R1_ATTACK_TABLE, R2_TIME_TABLE, R3_TIME_TABLE, R4_TIME_TABLE,
 )
 
 import click
@@ -970,10 +972,14 @@ def _osc_freq_hz(midinote: int, mode: int, coarse: int, fine: int,
 class _Env:
     """DX7 4-stage envelope (floating-point).
 
-    FM-1 release model (empirically calibrated from hardware):
-      - Release has a HOLD phase (level stays constant) followed by exponential decay.
-      - Hold duration depends on R4: higher rate → shorter hold.
-      - Decay after hold is exponential.
+    Calibrated from FM-1 hardware:
+      - Level 0-99 -> amplitude via unified LEVEL_TABLE (dB-linear)
+      - Rate 0-99 -> half-life (ms) for decay, rise-time (ms) for attack
+      - Attack: linear ramp from 0 to L1
+      - Decay1/Decay2: exponential, half-life = R2/R3 time table value
+      - Sustain: hold at L3 after decay2 completes
+      - Release (note-off): exponential, half-life = R4_time / 3.3219
+        (R4 measured as time to 10% of sustain)
     """
 
     def __init__(self):
@@ -987,9 +993,7 @@ class _Env:
         self.target = 0.0
         self.inc = 0.0
         self.rising = True
-        self.release_sample_count = 0
-        self.release_hold_samples = 0
-        self.decay_factor = 0.0
+        self.decay_factor = 0.99
 
     def init(self, rates: list[int], levels: list[int], outlevel: int,
              rate_scaling: int, sr: int = 44100) -> None:
@@ -1003,77 +1007,74 @@ class _Env:
         self._advance(0)
 
     def note_off(self) -> None:
-        """Jump to release phase (segment 3) with hold."""
+        """Trigger release phase — preserve current level, decay to L4."""
         if self.ix < 4:
-            self.release_sample_count = 0
             self._advance(3)
+
+    def _level_to_amp(self, level_param: int) -> float:
+        """Level (0-99) -> amplitude via unified calibrated table."""
+        amp = interpolate_table(level_param, LEVEL_TABLE)
+        return amp * (self.outlevel / 127.0)
 
     def _advance(self, newix: int) -> None:
         self.ix = newix
         if newix >= 4:
             self.inc = 0.0
-            self.decay_factor = 0.0
-            self.release_hold_samples = 0
+            self.decay_factor = 0.99
             return
-        lev = (self.levels[newix] & 0x7F) / 99.0
-        outlevel_factor = self.outlevel / 127.0
-        # Floor at small value so L3/L4=0 still produces audible release
-        self.target = max(0.0001, lev * outlevel_factor)
+
+        level_param = min(99, max(0, self.levels[newix]))
+        self.target = self._level_to_amp(level_param)
         rate_raw = self.rates[newix]
+
         if newix == 0:
-            # Attack: calibrated from FM-1 hardware (preset 127, OP6)
-            time_samples = get_r1_attack_samples(rate_raw)
-            time_samples = max(1, int(time_samples))
-            self.inc = 1.0 / time_samples
-            self.decay_factor = 0.0
-            self.release_hold_samples = 0
+            # Attack: linear ramp, rise time from calibration table
+            time_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
+            time_samples = max(1, int(time_ms * self.sr / 1000))
+            self.inc = self.target / time_samples
+            self.decay_factor = 0.99
         else:
-            # Decay/Release: use hardware-calibrated models
-            if newix == 3:
-                # Release: hold then exponential decay
-                hold_samples, decay_factor = get_r4_release_params(rate_raw)
-                self.release_hold_samples = hold_samples
-                self.decay_factor = decay_factor
-            else:
-                # Decay1/Decay2: exponential decay
-                # Calibrated from FM-1 hardware:
-                #   R2/R3=0 → slow (sustain ~0.066 at L2=0)
-                #   R2/R3=40+ → fast (sustain ~0.000 at L2=0)
-                if newix == 1:
-                    sustain_level = get_r2_sustain(rate_raw)
-                else:
-                    sustain_level = get_r3_sustain(rate_raw)
-                
-                # Compute decay_factor from sustain level
-                # sustain = start_level * decay_factor^duration
-                # duration = note-on time (attack + decay1/decay2 time)
-                # For preset 127: note-on = 0.7s (0.05 + 0.2 + 0.5)
-                if sustain_level > 1e-6:
-                    duration = 0.7 * self.sr  # note-on duration in samples
-                    self.decay_factor = sustain_level ** (1.0 / duration)
-                else:
-                    self.decay_factor = 0.99  # fast decay
-                self.release_hold_samples = 0
             self.inc = 0.0
+            # Decay/Release: exponential with half-life from calibration
+            if newix == 1:
+                half_life_ms = interpolate_table(rate_raw, R2_TIME_TABLE)
+            elif newix == 2:
+                half_life_ms = interpolate_table(rate_raw, R3_TIME_TABLE)
+            else:  # newix == 3 (release)
+                # R4 measured as time to 10% of sustain
+                # 0.1 = 0.5^(t/half_life) -> half_life = t / 3.3219
+                t10_ms = interpolate_table(rate_raw, R4_TIME_TABLE)
+                half_life_ms = t10_ms / 3.3219
+
+            half_life_samples = max(1, int(half_life_ms * self.sr / 1000))
+            self.decay_factor = 0.5 ** (1.0 / half_life_samples)
+
         self.rising = self.target > self.level
 
     def getsample(self) -> float:
         if self.ix >= 4:
             return self.level
         if self.rising:
-            self.level += (self.target - self.level) * self.inc * 16.0
-            if self.level >= self.target - 0.001:
-                self.level = self.target
-                self._advance(self.ix + 1)
-        else:
-            if self.ix == 3 and self.release_sample_count < self.release_hold_samples:
-                # Release hold: level stays constant
-                self.release_sample_count += 1
-            else:
-                # Exponential decay
-                self.level *= self.decay_factor
-                if self.level <= self.target + 0.001:
+            if self.ix == 0:
+                # Attack: linear ramp
+                self.level += self.inc
+                if self.level >= self.target:
                     self.level = self.target
+                    self._advance(self.ix + 1)
+            else:
+                # Rising decay
+                self.level *= self.decay_factor
+                if self.level >= self.target * 0.999:
+                    self.level = self.target
+                    self._advance(self.ix + 1)
+        else:
+            # Exponential decay
+            self.level *= self.decay_factor
+            if self.level <= self.target * 1.001 + 1e-8:
+                self.level = self.target
+                if self.ix == 2:
+                    self.ix = 4  # sustain — hold at L3
+                else:
                     self._advance(self.ix + 1)
         return self.level
 
