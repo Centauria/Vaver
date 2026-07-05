@@ -21,6 +21,7 @@ from vaver.test.envelope_data import (
     LEVEL_TABLE,
     interpolate_table,
     R1_ATTACK_TABLE, R2_TIME_TABLE, R3_TIME_TABLE, R4_TIME_TABLE,
+    RELEASE_L0_AMP,
 )
 
 import click
@@ -1019,7 +1020,11 @@ class _Env:
             half_life_ms = t10_ms / 3.3219
             half_life_samples = max(1, int(half_life_ms * self.sr / 1000))
             self.decay_factor = 0.5 ** (1.0 / half_life_samples)
-            self.target = self._level_to_amp(min(99, max(0, self.levels[3])))
+            l4 = min(99, max(0, self.levels[3]))
+            if l4 == 0:
+                self.target = RELEASE_L0_AMP * (self.outlevel / 127.0)
+            else:
+                self.target = self._level_to_amp(l4)
             self.rising = self.target > self.level
         # If ix == 3 already, release is already active
 
@@ -1037,6 +1042,11 @@ class _Env:
 
         level_param = min(99, max(0, self.levels[newix]))
         self.target = self._level_to_amp(level_param)
+
+        # Override: L4=0 goes to near-zero (release floor), not sustain floor
+        if newix == 3 and level_param == 0:
+            self.target = RELEASE_L0_AMP * (self.outlevel / 127.0)
+
         rate_raw = self.rates[newix]
 
         if newix == 0:

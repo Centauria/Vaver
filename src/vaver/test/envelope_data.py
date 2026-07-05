@@ -71,38 +71,44 @@ R1_ATTACK_TABLE = [
 
 # ---- Unified Level -> Amplitude ----
 # All four L1-L4 parameters use the same mapping.
-# Fitted: amp = 0.054381 * 10^((L-99) * 0.03783)
-# = 0.76 dB per level step
+# 2026-07-05 recalibrated: old slope gave L=0 ~1e-5 (noise floor).
+# HW 128 SINE shows L=0 sustain ~8% of peak → L0 ≈ 0.0044.
+# New slope: 0.011045 (0.22 dB/step) vs old 0.0378 (0.75 dB/step).
+# Old calibration at low levels was compromised by measurement noise.
 # LEVEL_AMP_REF = 0.054381
-# LEVEL_AMP_SLOPE = 0.03783
+# LEVEL_AMP_SLOPE = 0.011045
 LEVEL_TABLE = [
-    (0, 0.00001041),
-    (5, 0.00001151),
-    (10, 0.00001163),
-    (15, 0.00002878),
-    (20, 0.00005556),
-    (25, 0.00008209),
-    (30, 0.00013897),
-    (35, 0.00019864),
-    (40, 0.00032925),
-    (45, 0.00046795),
-    (50, 0.00080134),
-    (55, 0.00114955),
-    (60, 0.00192929),
-    (65, 0.00268293),
-    (70, 0.00444855),
-    (75, 0.00658057),
-    (80, 0.01062886),
-    (85, 0.01536932),
-    (90, 0.02604672),
-    (95, 0.03782302),
-    (99, 0.05427398),
+    (0, 0.00438556),
+    (5, 0.00498022),
+    (10, 0.00565551),
+    (15, 0.00642237),
+    (20, 0.00729321),
+    (25, 0.00828213),
+    (30, 0.00940514),
+    (35, 0.01068043),
+    (40, 0.01212864),
+    (45, 0.01377322),
+    (50, 0.01564079),
+    (55, 0.01776160),
+    (60, 0.02016997),
+    (65, 0.02290491),
+    (70, 0.02601069),
+    (75, 0.02953760),
+    (80, 0.03354274),
+    (85, 0.03809096),
+    (90, 0.04325589),
+    (95, 0.04912115),
+    (99, 0.05438100),
 ]
 
 L1_TABLE = LEVEL_TABLE
 L2_TABLE = LEVEL_TABLE
 L3_TABLE = LEVEL_TABLE
 L4_TABLE = LEVEL_TABLE
+
+# Release target floor: L4=0 should go to near-zero, not the sustain floor.
+# Sustain (L3=0) = ~8% of peak, but release decays to true silence.
+RELEASE_L0_AMP = 0.000008   # effective amplitude at L4=0 when OL=127
 
 # ---- R2 Decay1 time ----
 # Measured 2026-07-05 with RMS envelope + half-life detection.
@@ -134,31 +140,31 @@ R2_TIME_TABLE = [
 ]
 
 # ---- R3 Decay2 time ----
-# Inferred from 128 SINE HW: R3=27 half-life ~17ms vs R2=10 half-life 40ms.
-# R3 appears ~2.2x faster than R2 (scale factor 0.46).
+# Inferred from 128 SINE HW with corrected LEVEL_TABLE.
+# R3 appears ~0.6x of R2 times (R3=27 half-life ~25ms vs R2=10 40ms).
 # TODO: run r3Grid to verify independently.
 R3_TIME_TABLE = [
-    (0, 18.40),
-    (5, 18.40),
-    (10, 18.40),
-    (15, 18.40),
-    (20, 16.56),
-    (25, 18.40),
-    (30, 17.02),
-    (35, 18.40),
-    (40, 16.56),
-    (45, 15.18),
-    (50, 13.80),
-    (55, 11.04),
-    (60, 8.28),
-    (65, 6.44),
-    (70, 4.60),
-    (75, 2.99),
-    (80, 1.38),
-    (85, 0.83),
-    (90, 0.55),
-    (95, 0.37),
-    (99, 0.23),
+    (0, 24.00),
+    (5, 24.00),
+    (10, 24.00),
+    (15, 24.00),
+    (20, 21.60),
+    (25, 24.00),
+    (30, 22.20),
+    (35, 24.00),
+    (40, 21.60),
+    (45, 19.80),
+    (50, 18.00),
+    (55, 14.40),
+    (60, 10.80),
+    (65, 8.40),
+    (70, 6.00),
+    (75, 3.90),
+    (80, 1.80),
+    (85, 1.08),
+    (90, 0.72),
+    (95, 0.48),
+    (99, 0.30),
 ]
 
 # ---- R4 Release time ----
