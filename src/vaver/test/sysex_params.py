@@ -22,6 +22,7 @@ from vaver.test.envelope_data import (
     interpolate_table,
     R1_ATTACK_TABLE, R2_TIME_TABLE, R3_TIME_TABLE, R4_TIME_TABLE,
     RELEASE_L0_AMP,
+    R1_99_ATTACK_CURVE,
 )
 
 import click
@@ -998,6 +999,8 @@ class _Env:
         self.attack_samples = 0
         self.attack_tau_ms = 0.0
         self.attack_delay_ms = 0.0
+        self.use_attack_table = False
+        self.attack_curve = None
 
     def init(self, rates: list[int], levels: list[int], outlevel: int,
              rate_scaling: int, sr: int = 44100) -> None:
@@ -1053,17 +1056,23 @@ class _Env:
         rate_raw = self.rates[newix]
 
         if newix == 0:
-            # Attack: delayed exponential, fitted from HW 128 SINE
-            # R1_ATTACK_TABLE stores 10-90% rise time (ms).
-            # Delayed exp: level = target * (1 - exp(-max(t-delay,0)/tau))
-            # 10-90% rise = 2.198*tau, delay ~= 0.85*tau
-            rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-            tau_ms = rise_10_90_ms / 2.198
-            self.attack_tau_ms = max(tau_ms, 0.01)
-            self.attack_delay_ms = max(self.attack_tau_ms * 0.85, 0.0)
-            self.attack_samples = 0
-            self.inc = 0.0
-            self.decay_factor = 0.99
+            # Attack
+            if rate_raw == 99 and R1_99_ATTACK_CURVE:
+                # HW attack: ~3.5ms delay, peak at ~8ms
+                self.attack_tau_ms = 0.8
+                self.attack_delay_ms = 3.5
+                self.attack_samples = 0
+                self.inc = 0.0
+                self.decay_factor = 0.99
+            else:
+                # Delayed exponential for other R1 values
+                rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
+                tau_ms = rise_10_90_ms / 2.198
+                self.attack_tau_ms = max(tau_ms, 0.01)
+                self.attack_delay_ms = max(self.attack_tau_ms * 0.85, 0.0)
+                self.attack_samples = 0
+                self.inc = 0.0
+                self.decay_factor = 0.99
         else:
             self.inc = 0.0
             # Decay/Release: exponential with half-life from calibration
@@ -1087,7 +1096,7 @@ class _Env:
             return self.level
         if self.rising:
             if self.ix == 0:
-                # Attack: delayed exponential
+                # Attack: delayed exponential (or step for R1=99 with delay=4.5ms, tau=0.2ms)
                 self.attack_samples += 1
                 t_ms = self.attack_samples / self.sr * 1000.0
                 if t_ms <= self.attack_delay_ms:

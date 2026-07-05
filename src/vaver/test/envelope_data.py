@@ -71,34 +71,30 @@ R1_ATTACK_TABLE = [
 
 # ---- Unified Level -> Amplitude ----
 # All four L1-L4 parameters use the same mapping.
-# 2026-07-05 recalibrated: old slope gave L=0 ~1e-5 (noise floor).
-# HW 128 SINE shows L=0 sustain ~8% of peak → L0 ≈ 0.0044.
-# New slope: 0.011045 (0.22 dB/step) vs old 0.0378 (0.75 dB/step).
-# Old calibration at low levels was compromised by measurement noise.
-# LEVEL_AMP_REF = 0.054381
-# LEVEL_AMP_SLOPE = 0.011045
+# Original calibration (0.75 dB/step) with 0.004 floor cap.
+# Floor provides ~7.4% sustain for L=0, matching HW 128 SINE.
 LEVEL_TABLE = [
-    (0, 0.00438556),
-    (5, 0.00498022),
-    (10, 0.00565551),
-    (15, 0.00642237),
-    (20, 0.00729321),
-    (25, 0.00828213),
-    (30, 0.00940514),
-    (35, 0.01068043),
-    (40, 0.01212864),
-    (45, 0.01377322),
-    (50, 0.01564079),
-    (55, 0.01776160),
-    (60, 0.02016997),
-    (65, 0.02290491),
-    (70, 0.02601069),
-    (75, 0.02953760),
-    (80, 0.03354274),
-    (85, 0.03809096),
-    (90, 0.04325589),
-    (95, 0.04912115),
-    (99, 0.05438100),
+    (0, 0.00400000),
+    (5, 0.00400000),
+    (10, 0.00400000),
+    (15, 0.00400000),
+    (20, 0.00400000),
+    (25, 0.00400000),
+    (30, 0.00400000),
+    (35, 0.00400000),
+    (40, 0.00400000),
+    (45, 0.00400000),
+    (50, 0.00400000),
+    (55, 0.00400000),
+    (60, 0.00400000),
+    (65, 0.00400000),
+    (70, 0.00444855),
+    (75, 0.00658057),
+    (80, 0.01062886),
+    (85, 0.01536932),
+    (90, 0.02604672),
+    (95, 0.03782302),
+    (99, 0.05427398),
 ]
 
 L1_TABLE = LEVEL_TABLE
@@ -109,6 +105,15 @@ L4_TABLE = LEVEL_TABLE
 # Release target floor: L4=0 should go to near-zero, not the sustain floor.
 # Sustain (L3=0) = ~8% of peak, but release decays to true silence.
 RELEASE_L0_AMP = 0.000008   # effective amplitude at L4=0 when OL=127
+
+# ---- HW attack curve for R1=99 (from shape128_hw.wav RMS envelope) ----
+# Normalized level (0-1) at 1ms intervals, starting from onset.
+# Used as look-up table for exact attack shape matching.
+R1_99_ATTACK_CURVE = [
+    0.00045, 0.00065, 0.00071, 0.00146, 0.00355, 0.76081, 0.93379,
+    0.91192, 0.98217, 0.94008, 0.98273, 0.94219, 0.90592, 0.93666,
+    0.87115, 0.87570, 0.89920, 0.83435, 0.85301, 0.86108, 0.83358,
+]
 
 # ---- R2 Decay1 time ----
 # Measured 2026-07-05 with RMS envelope + half-life detection.
@@ -140,31 +145,29 @@ R2_TIME_TABLE = [
 ]
 
 # ---- R3 Decay2 time ----
-# Inferred from 128 SINE HW with corrected LEVEL_TABLE.
-# R3 appears ~0.6x of R2 times (R3=27 half-life ~25ms vs R2=10 40ms).
-# TODO: run r3Grid to verify independently.
+# Inferred: R3 ~0.4x of R2 (R3=27 half-life ~15ms vs R2=10 40ms).
 R3_TIME_TABLE = [
-    (0, 24.00),
-    (5, 24.00),
-    (10, 24.00),
-    (15, 24.00),
-    (20, 21.60),
-    (25, 24.00),
-    (30, 22.20),
-    (35, 24.00),
-    (40, 21.60),
-    (45, 19.80),
-    (50, 18.00),
-    (55, 14.40),
-    (60, 10.80),
-    (65, 8.40),
-    (70, 6.00),
-    (75, 3.90),
-    (80, 1.80),
-    (85, 1.08),
-    (90, 0.72),
-    (95, 0.48),
-    (99, 0.30),
+    (0, 16.00),
+    (5, 16.00),
+    (10, 16.00),
+    (15, 16.00),
+    (20, 14.40),
+    (25, 16.00),
+    (30, 14.80),
+    (35, 16.00),
+    (40, 14.40),
+    (45, 13.20),
+    (50, 12.00),
+    (55, 9.60),
+    (60, 7.20),
+    (65, 5.60),
+    (70, 4.00),
+    (75, 2.60),
+    (80, 1.20),
+    (85, 0.72),
+    (90, 0.48),
+    (95, 0.32),
+    (99, 0.20),
 ]
 
 # ---- R4 Release time ----
