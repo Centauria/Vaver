@@ -45,8 +45,13 @@ vaver/
 │   ├── calibrate_full*.py     # Full envelope calibration (latest)
 │   ├── calibrate_levels*.py   # Level amplitude measurement
 │   ├── calibrate_rates*.py    # Rate time measurement
+│   ├── calibrate_eg.py        * Unified calibration script (latest)
 │   ├── render_compare.py      # Hardware vs simulator render
-│   └── measure_envelope.py    # Original envelope measurement
+│   ├── measure_envelope.py    # Original envelope measurement
+│   ├── analyze_envelope.py    # Envelope shape analyzer (linear/exp/stretched exp)
+│   ├── capture_shape_experiments.py  # Targeted HW envelope experiments
+│   ├── render_shape_experiments.py   # SIM equivalent + comparison
+│   └── compare_envelopes.py   # Onset-aligned HW vs SIM envelope comparison
 ├── tests/                     # pytest unit tests
 ├── docs/
 │   └── findings.md            # All discoveries & calibration data
@@ -128,15 +133,16 @@ amp = amp_ref * 10^((L - 99) * slope)
 `src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器。
 
 `_Env` class 模型：
-- **Attack**：线性斜坡，rise time 从 R1_ATTACK_TABLE 查表
+- **Attack**：线性斜坡，10-90% rise time 从 R1_ATTACK_TABLE 查表，总 ramp 时间 = rise_time / 0.8
 - **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
 - **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
 - **Release**（note_off 触发）：指数衰减，半衰期 = R4_TIME_TABLE / 3.3219
 - **Level 映射**：统一 `LEVEL_TABLE`（dB-linear，所有 L1-L4 共用）
 
 已知问题：
-- Attack: 模拟器较快（~2.5ms vs 实机 ~5ms at R1=99）
-- Release: 模拟器偏快，实机衰减更慢
+- Attack: 模拟器线性 ramp 可能不是 FM-1 的真实 attack shape（分析显示 stretched exponential 拟合更好，R²>0.99 vs 线性 R²<0.85）
+- Release: 模拟器略快于实机（T10 SIM 68ms vs HW 91ms for R4=71）
+- L=0 特殊行为：当 target level=0 时，HW 强制快速衰减（即使 Rate 很低），模拟器未实现
 - Rate Scaling 未实现（128 SINE 的 RateScale=0 不影响）
 
 #### 校准—模拟器闭环
@@ -285,8 +291,11 @@ uv run vaver test promote results/sysex.csv --target src/vaver/midi/fm1_params.p
 - [x] 确认 L/R Curve 屏幕显示：LN=Linear, EX=Exponential，所有 6 OP 已验证
 - [x] 更新 simulator envelope model（sustain phase, half-life decay, unified levels）
 - [x] 统一 Level 映射（不再分 L1/L2/L3/L4 四张表）
-- [ ] 修复 attack 时间偏差（SIM 2.5ms vs HW ~5ms at R1=99）
-- [ ] 修复 release 衰减速度（SIM 偏快）
+- [x] 修复 attack ramp 转换（R1 表存的是 10-90% rise time，模拟器错用为总 ramp 时间）
+- [x] 修复 note_off 在 sustain 阶段被忽略的 bug（ix=4 时 release 不触发）
+- [ ] 攻击形状改进（从线性改为 stretched exponential，R² 0.99+ vs 线性 0.41）
+- [ ] L=0 特殊行为：当 target level=0 时 HW 强制快速衰减（低 Rate 时差 100x）
+- [ ] Release 衰减速度（SIM 略快于 HW，T10 差 ~1.7x）
 - [ ] 实现 Rate Scaling
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
