@@ -784,9 +784,9 @@ def yaml_to_voice(data: dict) -> bytearray:
 
         voice[base + 17] = _OSC_MODE_MAP.get(op_data.get("OscMode", "Ratio"), 0) & 0x01
         voice[base + 18] = int(op_data.get("FreqCoarse", 1)) & 0x1F
-        # FreqFine: DX7 SysEX uses 50 as center (0 cents). YAML stores FM-1 screen value
-        # where 0 = center (0 cents), -50 = min, +50 = max. Add 50 to convert.
-        voice[base + 19] = (int(op_data.get("FreqFine", 50)) + 50) & 0x7F
+        # FM-1 FreqFine: 0 = center (0 cents), 99 = +1 octave.
+        # Unlike DX7 where 50 = center, FM-1 stores screen value directly.
+        voice[base + 19] = int(op_data.get("FreqFine", 0)) & 0x7F
         voice[base + 20] = int(op_data.get("RateScale", 5)) & 0x07
 
     # Pitch EG
@@ -944,18 +944,23 @@ _COARSE_MUL = [
     74816848, 75892776, 76922906, 77910978, 78860292, 79773775, 80654032,
     81503396, 82323963, 83117622
 ]
+# FM-1 uses direct ratio: FreqCoarse=16 -> ratio 16.0, while DX7 ROM
+# coarsemul[16]=65546747 gives ratio 15.0. Fixed by using Q24(log2(16)) = 67108864.
 
 
 def _osc_freq_hz(midinote: int, mode: int, coarse: int, fine: int,
                  detune: int, transpose: int = 24) -> float:
     """Operator frequency in Hz.
 
-    Ratio mode (per msfa dx7note.cc):
-      - effective note = midinote + transpose - 24  (DX7 transpose center=24)
+    FM-1 hardware conventions (experimentally verified):
+      - effective note = midinote + transpose - 24  (transpose center=24 → C4)
       - base_freq = 440 * 2^((effective_note - 69)/12)
-      - coarse 0=-1oct, 1=0oct, 2=+1oct, 3=+1.585oct... (from msfa coarsemul Q24)
-      - fine 0-99, 50=center, mapped to ±50 cents.
+      - FreqCoarse 0-31: direct integer ratio (0=0.5x, 1=1x, n=nx)
+      - FreqFine 0-99: LINEAR frequency shift (0=unison, 99=+99%)
+        ratio = (100 + fine) / 100
+        (≠DX7 ±50 cents, ≠exponential octave — empirically verified 2026-07-06)
       - detune -7..+7 cents.
+
     Fixed mode:
       - frequency = coarse*100 + fine (Hz).
     """
@@ -963,8 +968,8 @@ def _osc_freq_hz(midinote: int, mode: int, coarse: int, fine: int,
         effective_note = midinote + transpose - 24
         base_freq = 440.0 * (2.0 ** ((effective_note - 69) / 12.0))
         coarse_octaves = _COARSE_MUL[coarse & 31] / (1 << 24)
-        fine_cents = fine - 50  # -50 to +49 cents
-        fine_ratio = 2.0 ** (fine_cents / 1200.0)
+        # FM-1 FreqFine: linear, ratio = (100 + fine) / 100
+        fine_ratio = (100.0 + fine) / 100.0
         detune_ratio = 2.0 ** (detune / 1200.0)
         return base_freq * (2.0 ** coarse_octaves) * fine_ratio * detune_ratio
     else:  # Fixed mode

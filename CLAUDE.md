@@ -71,105 +71,129 @@ vaver/
 - **可靠写入方式**：`send_pc(127)` + `send_dx7_param(n, v)`，每个 param 间隔 300ms+
 - **OP 编号反转**：FM-1 屏幕 OP(N) = DX7 param for OP(7-N)
 
-### 2. Envelope 校准（2026-07-05 重新校准）
+### 2. 频率参数模型（2026-07-06 实验验证）
 
-**校准脚本**：`scripts/calibrate_eg.py`（新增 Phase 0-4）
+**FM-1 和 DX7 的频率参数解释完全不同。**
+
+#### FreqCoarse（0-31）：直接整数倍率
+- 0 → 0.5×, 1 → 1.0×, 2 → 2.0×, **n → n×**
+- 与 DX7 coarsemul 表的关键区别：DX7 在 index 16 处是 15.0×（跳过 16×），FM-1 是真正的 16×
+
+#### FreqFine（0-99）：**线性**频率偏移
+```
+ratio = (100 + FreqFine) / 100
+```
+- 0 = 原音调（×1.0），25 = ×1.25，50 = ×1.50，75 = ×1.75，99 = ×1.99
+- 99 时 +99% 频率 ≈ 0.993 八度（**不是**恰好八度，差 8.7 音分）
+- 与 DX7 的本质区别：DX7 的 FreqFine=50=中心（±50音分指数变化），FM-1 是纯线性加法
+
+**代码**：`src/vaver/test/sysex_params.py:_osc_freq_hz()` — `fine_ratio = (100.0 + fine) / 100.0`
+**实验脚本**：`scripts/exp_freqfine.py`
+**数据文件**：`results/eg_calibration/fine_exp_*.wav`
+
+### 3. Envelope 校准（2026-07-06 重新校准 V2）
+
+**校准脚本**：`scripts/calibrate_v2.py`（完全重写，替代旧的 `calibrate_eg.py`）
 
 #### 测量方法（改进版）
 
-用 RMS 包络（0.5ms 窗口）+ onset 检测替代旧版 128-sample 平滑：
+用 RMS 包络（0.5ms 窗口）+ 自适应录音时长 + 绝对阈值 onset 检测：
 
 | Phase | 方法 | 关键 |
 |-------|------|------|
 | `levels` | L1=L2=L3=X, R2=R3=R4=0 → 稳态 hold | 统一 LEVEL_TABLE，L1-L4 共用 |
-| `r1Full` | R1 0-99 step 1, R2=0, L2=99 → 100 点 sweep | RMS 提取 10-90% rise time |
-| `r2Grid` | R1=99,L1=99, R2×L2 网格 (10 R2 × 4 L2) | 验证指数衰减+目标独立性 |
-| `r2L0` | R2×L2=0, 三种 R3 配置 | 验证 L=0 非特殊行为 |
-| `r4Full` | R4 0-99, R2=0 维持 sustain, note_off | T10 测量 |
-| `shape128` | 128 SINE OP6 参数完整录制 | ground truth 对照 |
+| `r1` | R1 0-99 关键点, 自适应录音 8-90s | 首次完整测量 R1=0（25.4s） |
+| `r2` | R1=99,L1=99, R2×L2 网格 (10 R2 × 4 L2) | 验证指数衰减+目标独立性 |
+| `r3` | R1=99,L1=99, R2=99,L2=99, R3×L3 网格 | **首次独立测量 R3** |
+| `r4` | R4 0-99, 实测+128 SINE 验证 | T10/T50 双测量 |
+| `validate` | 128 SINE HW vs SIM 对比 | 闭环验证 |
 
 #### Level 映射（dB-linear 拟合）
 
-L1-L4 共用一个 0→99 映射。拟合公式：
-
-```
-amp = amp_ref * 10^((L - 99) * slope)
-  ≈ LEVEL_TABLE[L] * (outlevel / 127)
-```
+L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板），无虚假 floor cap。
 
 实测值（OL=99，稳态 RMS）：
 | L | amp |
 |---|-----|
-| 0 | ~0.000010 |
-| 50 | ~0.000801 |
-| 99 | ~0.054274 |
+| 0 | 0.000010 |
+| 50 | 0.000868 |
+| 99 | 0.053862 |
 
-拟合系数：`amp_ref ≈ 0.0544`, `slope ≈ 0.0378` (≈0.76 dB/step)
+拟合：`amp = 0.0566 * 10^((L-99) * 0.0376)` (≈0.75 dB/step)
 
-#### Rate 映射（**2026-07-05 修正版** — 旧表误差 100x）
+#### Rate 映射（2026-07-06 V2 实测）
 
-**R1 Attack**（10-90% rise time, RMS 包络）：
+**R1 Attack**（10-90% rise time, ms）— 首次完整 0-99：
+| R1 | rise | R1 | rise |
+|-----|------|-----|------|
+| 0 | 25370 | 30 | 905 |
+| 10 | 8734 | 40 | 318 |
+| 20 | 3209 | 50 | 100 |
+| 25 | 1581 | 70 | 12 |
+| | | 99 | 0.6（窗限） |
 
-| R1 | rise ms |
-|-----|---------|
-| 0-32 | 未测（需更长录音） |
-| 33 | 278 |
-| 50 | 145 |
-| 70 | 12 |
-| 85 | 1.6 |
-| 86-99 | 0.6（RMS 窗限） |
+**R2 Decay1**（半衰期 ms, L2=25/50/75 中位数）：
+| R2 | hl | R2 | hl |
+|-----|-----|-----|-----|
+| 10 | 2369 | 50 | 46 |
+| 20 | 1423 | 70 | 10 |
+| 30 | 348 | 90 | 1.1 |
+| 40 | 103 | 99 | 0.4 |
 
-**R2/R3 Decay**（半衰期 ms，独立于 target level）：
+**R3 Decay2**（半衰期 ms，**首次独立实测**）：
+| R3 | hl | R3 | hl |
+|-----|-----|-----|-----|
+| 10 | 2675 | 50 | 43 |
+| 20 | 1291 | 70 | 10 |
+| 30 | 368 | 90 | 1.9 |
+| 40 | 100 | 99 | 1.3 |
 
-| R2 | half-life |
-|-----|-----------|
-| 0-40 | ~40ms（平台区） |
-| 50 | 30ms |
-| 60 | 18ms |
-| 70 | 10ms |
-| 80 | 3ms |
-| 90 | 1.2ms |
-| 99 | 0.5ms |
+- **旧推测 "R3 ≈ 0.4×R2" 完全错误**：R3 在低 Rate 时比 R2 稍慢，高速率时相似
+- 衰减是纯指数 → 半衰期与 target level 无关
+- R1=0-32 首次成功测量（自适应 90s 录音）
 
-**关键发现**：
-- **R2=10 半衰期 40ms（旧表说 4261ms，差 100x）**
-- 衰减是纯指数 → 半衰期与 L2 target 无关（L2=25/50/75 结果一致）
-- **L=0 不是特殊行为**（与 L>0 相同的半衰期）
-- Attack 时间依赖 target level（R1×L1 交互确认）
-- R1=0-32 未测（6s 录音不够长，探测窗限制）
-
-**128 SINE 实测**：t=5ms 到 peak，t=50ms 衰减到半，**t=100ms 已衰到底噪**。旧模型以为 sustain 在 80%，实机 sustain 在 ~8%（噪声地板）。
+**R4 Release**（T10, ms）— R4=71 由 128 SINE HW 验证（T10=29ms）：
+| R4 | T10 | R4 | T10 |
+|-----|-----|-----|-----|
+| 0 | 50445 | 45 | 462 |
+| 10 | 19809 | 50 | 212 |
+| 20 | 7661 | 60 | 81 |
+| 30 | 2396 | 71 | 29 |
+| 40 | 826 | 99 | 5 |
 
 #### 数据文件
-- `results/eg_calibration/r1_full.csv` — R1 0-99 高精度 sweep
-- `results/eg_calibration/r2_grid.csv` — R2×L2 网格
-- `results/eg_calibration/shape128_hw.wav` — 最新 128 SINE HW 录制
-- `results/eg_calibration/sim_C4.wav` — 修正版模拟器输出
+- `results/eg_calibration/r1.csv` — R1 0-99 高精度 sweep
+- `results/eg_calibration/r2.csv` — R2×L2 网格（40 条）
+- `results/eg_calibration/r3.csv` — R3×L3 网格（40 条，首次）
+- `results/eg_calibration/r4.csv` — R4 0-99 T10/T50
+- `results/eg_calibration/levels.csv` — 统一 Level 振幅
+- `results/eg_calibration/outlevel.csv` — OutLevel 振幅
+- `results/eg_calibration/validate_128sine_hw.wav` — 128 SINE HW 实录
+- `results/eg_calibration/validate_128sine_sim.wav` — SIM 渲染对照
 
-### 3. Simulator 实现
+### 4. Simulator 实现
 
 `src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器。
 
 `_Env` class 模型：
-- **Attack**：线性斜坡，10-90% rise time 从 R1_ATTACK_TABLE 查表，总 ramp 时间 = rise_time / 0.8
+- **Attack**：R1=99 用 HW attack lookup table (R1_99_ATTACK_CURVE)，其他用 delayed-exponential
 - **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
 - **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
-- **Release**（note_off 触发）：指数衰减，半衰期 = R4_TIME_TABLE / 3.3219
+- **Release**（note_off 触发）：指数衰减，半衰期 = T10 / 3.3219（R4_TIME_TABLE 存 T10）
 - **Level 映射**：统一 `LEVEL_TABLE`（dB-linear，所有 L1-L4 共用）
+- **频率**：FreqCoarse 直接整数倍率，FreqFine 线性 `(100+fine)/100`
 
 已知问题：
-- Attack: 模拟器线性 ramp 可能不是 FM-1 的真实 attack shape（分析显示 stretched exponential 拟合更好，R²>0.99 vs 线性 R²<0.85）
-- Release: 模拟器略快于实机（T10 SIM 68ms vs HW 91ms for R4=71）
-- L=0 特殊行为：当 target level=0 时，HW 强制快速衰减（即使 Rate 很低），模拟器未实现
+- Attack overshoot settling：HW 在 attack 后有快速回落（~20ms 内从 peak 到 80%），SIM 无此行为
+- R1=90/99 的 0.6ms 读数为 0.5ms RMS 窗限的真实测量下限
 - Rate Scaling 未实现（128 SINE 的 RateScale=0 不影响）
 
 #### 校准—模拟器闭环
 
 ```
-scripts/calibrate_eg.py --phase all    # 测量硬件
-scripts/calibrate_eg.py --phase update  # 生成 envelope_data.py
-# 渲染对比: DX7Synth.render() → sim_C4.wav
-# 实机录音: vaver record → hw_C4.wav
+uv run python scripts/calibrate_v2.py --phase all    # 测量硬件
+uv run python scripts/calibrate_v2.py --phase update  # 生成 envelope_data.py
+uv run python scripts/calibrate_v2.py --phase validate  # 128 SINE HW vs SIM 对比
 ```
 
 ## 关键文件说明
@@ -181,7 +205,8 @@ scripts/calibrate_eg.py --phase update  # 生成 envelope_data.py
 | `docs/findings.md` | All discoveries & calibration data |
 | `results/eg_calibration/*.csv` | Latest R1-R4/L1-L4 measurement data |
 | `results/read_calibration.m` | MATLAB reader/plotter |
-| `scripts/calibrate_eg.py` | Unified calibration script (replaces calibrate_full2.py)
+| `scripts/calibrate_v2.py` | Unified calibration script (replaces calibrate_eg.py) |
+| `scripts/exp_freqfine.py` | FreqFine linear ratio verification experiment
 
 ## 使用方式
 
@@ -311,9 +336,13 @@ uv run vaver test promote results/sysex.csv --target src/vaver/midi/fm1_params.p
 - [x] 统一 Level 映射（不再分 L1/L2/L3/L4 四张表）
 - [x] 修复 attack ramp 转换（R1 表存的是 10-90% rise time，模拟器错用为总 ramp 时间）
 - [x] 修复 note_off 在 sustain 阶段被忽略的 bug（ix=4 时 release 不触发）
-- [ ] 攻击形状改进（从线性改为 stretched exponential，R² 0.99+ vs 线性 0.41）
+- [x] R1 0-32 完整测量（自适应录音时长，90s 保证完整 attack）
+- [x] R3 独立测量（不再推测为 R2 的 0.4×）
+- [x] R4 Release 修正（128 SINE 验证：R4=71 T10=29ms）
+- [x] FreqCoarse/FreqFine 模型修正（直接倍率 + 线性 FreqFine）
+- [ ] 攻击形状改进（从 delayed-exponential 改为 stretched exponential，R² 0.99+ vs 线性 0.41）
 - [ ] L=0 特殊行为：当 target level=0 时 HW 强制快速衰减（低 Rate 时差 100x）
-- [ ] Release 衰减速度（SIM 略快于 HW，T10 差 ~1.7x）
+- [ ] SIM attack overshoot settling（HW 在 attack 后 ~20ms 内快速回落 10-20%）
 - [ ] 实现 Rate Scaling
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
