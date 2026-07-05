@@ -995,6 +995,9 @@ class _Env:
         self.inc = 0.0
         self.rising = True
         self.decay_factor = 0.99
+        self.attack_samples = 0
+        self.attack_tau_ms = 0.0
+        self.attack_delay_ms = 0.0
 
     def init(self, rates: list[int], levels: list[int], outlevel: int,
              rate_scaling: int, sr: int = 44100) -> None:
@@ -1050,12 +1053,16 @@ class _Env:
         rate_raw = self.rates[newix]
 
         if newix == 0:
-            # Attack: linear ramp, rise time from calibration table
-            # R1_ATTACK_TABLE stores 10-90% rise time.
-            # For linear ramp, total = rise_time / 0.8
+            # Attack: delayed exponential, fitted from HW 128 SINE
+            # R1_ATTACK_TABLE stores 10-90% rise time (ms).
+            # Delayed exp: level = target * (1 - exp(-max(t-delay,0)/tau))
+            # 10-90% rise = 2.198*tau, delay ~= 0.85*tau
             rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-            time_samples = max(1, int(rise_10_90_ms * self.sr / 1000 / 0.8))
-            self.inc = self.target / time_samples
+            tau_ms = rise_10_90_ms / 2.198
+            self.attack_tau_ms = max(tau_ms, 0.01)
+            self.attack_delay_ms = max(self.attack_tau_ms * 0.85, 0.0)
+            self.attack_samples = 0
+            self.inc = 0.0
             self.decay_factor = 0.99
         else:
             self.inc = 0.0
@@ -1080,11 +1087,17 @@ class _Env:
             return self.level
         if self.rising:
             if self.ix == 0:
-                # Attack: linear ramp
-                self.level += self.inc
-                if self.level >= self.target:
-                    self.level = self.target
-                    self._advance(self.ix + 1)
+                # Attack: delayed exponential
+                self.attack_samples += 1
+                t_ms = self.attack_samples / self.sr * 1000.0
+                if t_ms <= self.attack_delay_ms:
+                    self.level = 0.0
+                else:
+                    self.level = self.target * (1.0 - math.exp(
+                        -(t_ms - self.attack_delay_ms) / max(self.attack_tau_ms, 0.01)))
+                    if self.level >= self.target * 0.999:
+                        self.level = self.target
+                        self._advance(self.ix + 1)
             else:
                 # Rising decay
                 self.level *= self.decay_factor
