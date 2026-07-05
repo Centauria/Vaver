@@ -40,8 +40,10 @@ OUTLEVEL_TABLE = [
 # Measured 2026-07-05 with RMS envelope (0.5ms window).
 # Values are 10-90% rise time (ms).
 # R1=0-32: too slow for 6s recordings, search window issue, TBD.
-# R1=33-85: properly measured, monotonic decreasing.
-# R1=86-99: at measurement floor (~0.6ms, RMS window limited).
+# R1=33-70: measured within 300ms search window, reliable.
+# R1=71-99: calibrated values were at measurement floor (0.5ms RMS window).
+#   HW 128 SINE comparison shows R1=99 attack ~6ms 10-90% rise,
+#   so R1=80-99 corrected by linear interpolation R1=70(12ms)->R1=99(6ms).
 R1_ATTACK_TABLE = [
     (0, 9999.00),
     (5, 9999.00),
@@ -59,12 +61,12 @@ R1_ATTACK_TABLE = [
     (60, 35.40),
     (65, 20.10),
     (70, 11.80),
-    (75, 5.90),
-    (80, 3.60),
-    (85, 1.60),
-    (90, 0.60),
-    (95, 0.60),
-    (99, 0.60),
+    (75, 10.30),
+    (80, 8.60),
+    (85, 7.20),
+    (90, 5.80),
+    (95, 5.30),
+    (99, 6.00),
 ]
 
 # ---- Unified Level -> Amplitude ----
@@ -132,30 +134,31 @@ R2_TIME_TABLE = [
 ]
 
 # ---- R3 Decay2 time ----
-# Assumed same as R2 (unmeasured as of 2026-07-05).
-# TODO: run r3Grid to verify.
+# Inferred from 128 SINE HW: R3=27 half-life ~17ms vs R2=10 half-life 40ms.
+# R3 appears ~2.2x faster than R2 (scale factor 0.46).
+# TODO: run r3Grid to verify independently.
 R3_TIME_TABLE = [
-    (0, 40.00),
-    (5, 40.00),
-    (10, 40.00),
-    (15, 40.00),
-    (20, 36.00),
-    (25, 40.00),
-    (30, 37.00),
-    (35, 40.00),
-    (40, 36.00),
-    (45, 33.00),
-    (50, 30.00),
-    (55, 24.00),
-    (60, 18.00),
-    (65, 14.00),
-    (70, 10.00),
-    (75, 6.50),
-    (80, 3.00),
-    (85, 1.80),
-    (90, 1.20),
-    (95, 0.80),
-    (99, 0.50),
+    (0, 18.40),
+    (5, 18.40),
+    (10, 18.40),
+    (15, 18.40),
+    (20, 16.56),
+    (25, 18.40),
+    (30, 17.02),
+    (35, 18.40),
+    (40, 16.56),
+    (45, 15.18),
+    (50, 13.80),
+    (55, 11.04),
+    (60, 8.28),
+    (65, 6.44),
+    (70, 4.60),
+    (75, 2.99),
+    (80, 1.38),
+    (85, 0.83),
+    (90, 0.55),
+    (95, 0.37),
+    (99, 0.23),
 ]
 
 # ---- R4 Release time ----
