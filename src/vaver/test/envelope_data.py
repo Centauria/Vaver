@@ -11,7 +11,7 @@ import math
 
 
 # ---- OutLevel amplitude mapping ----
-# OL value ¡ú peak amplitude (float, normalized to [-1,1])
+# OL value ï¿½ï¿½ peak amplitude (float, normalized to [-1,1])
 OUTLEVEL_TABLE = [
     (0, 0.00003052),
     (5, 0.00004578),
@@ -37,30 +37,34 @@ OUTLEVEL_TABLE = [
 ]
 
 # ---- R1 Attack time ----
-# Fitted: time_ms = 16678.82 * exp(-0.10341 * R) + 1.20
-# R1_ATTACK_A = 16678.8204
-# R1_ATTACK_B = 0.103410
-# R1_ATTACK_C = 1.2000
+# Measured 2026-07-05 with RMS envelope (0.5ms window).
+# Values are 10-90% rise time (ms).
+# R1=0-32: too slow for 6s recordings, search window issue, TBD.
+# R1=33-85: properly measured, monotonic decreasing.
+# R1=86-99: at measurement floor (~0.6ms, RMS window limited).
 R1_ATTACK_TABLE = [
-    (10, 3631.50),
-    (15, 2884.74),
-    (20, 2801.95),
-    (25, 1609.89),
-    (30, 954.49),
-    (35, 534.83),
-    (40, 322.02),
-    (45, 201.93),
-    (50, 99.52),
-    (55, 57.96),
-    (60, 32.36),
-    (65, 19.39),
-    (70, 11.77),
-    (75, 5.96),
-    (80, 4.04),
-    (85, 2.99),
-    (90, 2.40),
-    (95, 2.40),
-    (99, 2.40),
+    (0, 9999.00),
+    (5, 9999.00),
+    (10, 9999.00),
+    (15, 9999.00),
+    (20, 9999.00),
+    (25, 9999.00),
+    (30, 9999.00),
+    (33, 278.50),
+    (35, 287.50),
+    (40, 282.90),
+    (45, 239.00),
+    (50, 145.00),
+    (55, 49.70),
+    (60, 35.40),
+    (65, 20.10),
+    (70, 11.80),
+    (75, 5.90),
+    (80, 3.60),
+    (85, 1.60),
+    (90, 0.60),
+    (95, 0.60),
+    (99, 0.60),
 ]
 
 # ---- Unified Level -> Amplitude ----
@@ -99,61 +103,59 @@ L3_TABLE = LEVEL_TABLE
 L4_TABLE = LEVEL_TABLE
 
 # ---- R2 Decay1 time ----
-# Fitted: time_ms = 11178.53 * exp(-0.10440 * R) + 0.50
-# R2_DECAY_A = 11178.5266
-# R2_DECAY_B = 0.104403
-# R2_DECAY_C = 0.5000
+# Measured 2026-07-05 with RMS envelope + half-life detection.
+# Values are half-life (ms) for exponential decay.
+# R2=0-40: plateau at ~40ms.
+# R2=50+: monotonically decreasing.
 R2_TIME_TABLE = [
-    (0, 9999.00),
-    (5, 9999.00),
-    (10, 4261.50),
-    (15, 2901.25),
-    (20, 1369.84),
-    (25, 895.83),
-    (30, 315.28),
-    (35, 315.28),
-    (40, 185.10),
-    (45, 49.77),
-    (50, 42.31),
-    (55, 41.45),
-    (60, 29.02),
-    (65, 18.16),
-    (70, 11.36),
-    (75, 6.35),
-    (80, 3.51),
-    (85, 2.06),
-    (90, 1.34),
-    (95, 0.98),
-    (99, 0.77),
+    (0, 40.00),
+    (5, 40.00),
+    (10, 40.00),
+    (15, 40.00),
+    (20, 36.00),
+    (25, 40.00),
+    (30, 37.00),
+    (35, 40.00),
+    (40, 36.00),
+    (45, 33.00),
+    (50, 30.00),
+    (55, 24.00),
+    (60, 18.00),
+    (65, 14.00),
+    (70, 10.00),
+    (75, 6.50),
+    (80, 3.00),
+    (85, 1.80),
+    (90, 1.20),
+    (95, 0.80),
+    (99, 0.50),
 ]
 
 # ---- R3 Decay2 time ----
-# Fitted: time_ms = 11052.50 * exp(-0.10109 * R) + 0.66
-# R3_DECAY_A = 11052.4985
-# R3_DECAY_B = 0.101091
-# R3_DECAY_C = 0.6600
+# Assumed same as R2 (unmeasured as of 2026-07-05).
+# TODO: run r3Grid to verify.
 R3_TIME_TABLE = [
-    (0, 9999.00),
-    (5, 9999.00),
-    (10, 4364.99),
-    (15, 2576.67),
-    (20, 1741.61),
-    (25, 1088.64),
-    (30, 568.25),
-    (35, 375.51),
-    (40, 210.48),
-    (45, 52.22),
-    (50, 46.03),
-    (55, 39.30),
-    (60, 28.55),
-    (65, 18.21),
-    (70, 11.59),
-    (75, 6.39),
-    (80, 3.85),
-    (85, 2.52),
-    (90, 1.79),
-    (95, 1.50),
-    (99, 1.32),
+    (0, 40.00),
+    (5, 40.00),
+    (10, 40.00),
+    (15, 40.00),
+    (20, 36.00),
+    (25, 40.00),
+    (30, 37.00),
+    (35, 40.00),
+    (40, 36.00),
+    (45, 33.00),
+    (50, 30.00),
+    (55, 24.00),
+    (60, 18.00),
+    (65, 14.00),
+    (70, 10.00),
+    (75, 6.50),
+    (80, 3.00),
+    (85, 1.80),
+    (90, 1.20),
+    (95, 0.80),
+    (99, 0.50),
 ]
 
 # ---- R4 Release time ----
@@ -203,7 +205,7 @@ def interpolate_table(x: int, table: list[tuple[int, float]]) -> float:
     return table[-1][1]
 
 
-# ©¤©¤ Curve-fit accessor functions ©¤©¤
+# ï¿½ï¿½ï¿½ï¿½ Curve-fit accessor functions ï¿½ï¿½ï¿½ï¿½
 
 def get_level_amplitude(level: int) -> float:
     """Level to amplitude via dB-linear fit.
@@ -212,22 +214,22 @@ def get_level_amplitude(level: int) -> float:
     return 0.054381 * (10.0 ** ((level - 99) * 0.03783))
 
 def get_r1_time_ms(rate: int) -> float:
-    """R1 time via exponential fit.
-    time = 16678.82 * exp(-0.10341 * rate) + 1.20
+    """R1 10-90% rise time via interpolated table.
+    Measured 2026-07-05 with RMS envelope method.
     """
-    return 16678.8204 * math.exp(-0.103410 * rate) + 1.2000
+    return interpolate_table(rate, R1_ATTACK_TABLE)
 
 def get_r2_time_ms(rate: int) -> float:
-    """R2 time via exponential fit.
-    time = 11178.53 * exp(-0.10440 * rate) + 0.50
+    """R2 half-life via interpolated table.
+    Measured 2026-07-05 with RMS envelope method.
     """
-    return 11178.5266 * math.exp(-0.104403 * rate) + 0.5000
+    return interpolate_table(rate, R2_TIME_TABLE)
 
 def get_r3_time_ms(rate: int) -> float:
-    """R3 time via exponential fit.
-    time = 11052.50 * exp(-0.10109 * rate) + 0.66
+    """R3 half-life via interpolated table.
+    Assumed same as R2 (unmeasured). TODO: run r3Grid.
     """
-    return 11052.4985 * math.exp(-0.101091 * rate) + 0.6600
+    return interpolate_table(rate, R3_TIME_TABLE)
 
 def get_r4_time_ms(rate: int) -> float:
     """R4 time via exponential fit.
@@ -261,7 +263,7 @@ def get_r4_release_params(r4: int) -> tuple[int, float]:
     """
     t_ms = interpolate_table(r4, R4_TIME_TABLE)
     # Convert release time (to 10%) to exponential decay factor
-    # 10% = factor^samples ¡ú factor = 0.1^(1/samples)
+    # 10% = factor^samples ï¿½ï¿½ factor = 0.1^(1/samples)
     samples = max(1, int(t_ms * 44100 / 1000))
     decay_factor = 0.1 ** (1.0 / samples) if samples > 0 else 0.99
     return 0, decay_factor

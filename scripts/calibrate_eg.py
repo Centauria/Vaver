@@ -74,7 +74,13 @@ OUTPUT_DIR = "results/eg_calibration"
 
 PHASES = [
     "outlevel", "r1", "levels", "r2", "r3", "r4",
-    "update", "validate", "all",
+    "update", "validate",
+    "valLatency", "valNoise", "valEnv",
+    "r1Full", "r1Int",
+    "r2Grid", "r2L0", "r3Grid",
+    "r4Full", "r4Ld",
+    "shape128",
+    "all",
 ]
 
 
@@ -972,11 +978,550 @@ def phase_validate(midi, cap, dry_run=False):
             pred_ms = interpolate_table(50, R4_TIME_TABLE)
             print(f"  {name}: HW={hw_ms:.1f}ms  Model={pred_ms:.1f}ms  "
                   f"err={abs(hw_ms - pred_ms):.1f}ms")
-
     print("\n  Validation complete.")
 
 
+# ── Improved measurement utilities ──────────────────────────────────────────
+
+
+def rms_env(frames, window_ms=1.0):
+    """Extract RMS envelope of int16 frames. Returns float64 array."""
+    mono = to_mono_f64(frames)
+    win = max(1, int(window_ms / 1000 * SR))
+    if win % 2 == 0:
+        win += 1
+    padded = np.pad(np.abs(mono), win // 2, mode="reflect")
+    squared = padded ** 2
+    kernel = np.ones(win) / win
+    return np.sqrt(np.convolve(squared, kernel, mode="valid"))
+
+
+def find_onset_rms(frames, sr=SR):
+    """Find onset sample of audio using RMS envelope.
+
+    Returns sample index where signal first exceeds 5x noise floor.
+    """
+    env = rms_env(frames, window_ms=2.0)
+    noise_end = min(len(env), int(0.02 * sr))
+    noise = float(np.percentile(env[:noise_end], 90)) + 1e-10
+    threshold = noise * 5
+    above = np.where(env > threshold)[0]
+    if len(above) == 0:
+        return 0
+    return max(0, int(above[0]) - int(0.002 * sr))
+
+
+def measure_rise_rms(frames, sr=SR):
+    """Measure 10-90% rise time using RMS envelope. Returns dict."""
+    onset = find_onset_rms(frames, sr)
+    onset = max(0, onset)
+    env = rms_env(frames, window_ms=0.5)
+    search_end = min(len(env), onset + int(0.3 * sr))
+    peak = float(np.max(env[onset:search_end]))
+    if peak < 1e-8:
+        return {"rise_ms": None, "peak": peak, "onset": onset}
+    t10 = np.where(env[onset:search_end] > peak * 0.1)[0]
+    t90 = np.where(env[onset:search_end] > peak * 0.9)[0]
+    if len(t10) == 0 or len(t90) == 0:
+        return {"rise_ms": None, "peak": peak, "onset": onset}
+    rise_ms = (t90[0] - t10[0]) / sr * 1000
+    return {
+        "rise_ms": rise_ms,
+        "peak": peak,
+        "onset": onset,
+        "t10_sample": onset + t10[0],
+        "t90_sample": onset + t90[0],
+        "n_env": len(env),
+    }
+
+
+def measure_half_life_rms(frames, sr=SR, peak_max_s=0.3):
+    """Measure half-life from peak (50%% of peak) via RMS envelope."""
+    onset = find_onset_rms(frames, sr)
+    onset = max(0, onset)
+    env = rms_env(frames, window_ms=0.5)
+    peak_end = min(len(env), onset + int(peak_max_s * sr))
+    if peak_end <= onset:
+        return None
+    peak_idx = int(onset + np.argmax(env[onset:peak_end]))
+    peak_val = float(env[peak_idx])
+    if peak_val < 1e-8:
+        return None
+    half = peak_val * 0.5
+    seg = env[peak_idx:]
+    below = np.where(seg < half)[0]
+    if len(below) == 0:
+        return None
+    return float(below[0]) / sr * 1000
+
+
+def measure_t10_rms(frames, note_off_time, sr=SR):
+    """Measure time from note-off to 10%% of sustain level."""
+    onset = find_onset_rms(frames, sr)
+    onset = max(0, onset)
+    noff_sample = onset + int((0.05 + note_off_time) * sr)
+    env = rms_env(frames, window_ms=0.5)
+    ref_start = max(0, noff_sample - int(0.2 * sr))
+    ref_end = max(ref_start + 1, noff_sample)
+    sustain = float(np.mean(env[ref_start:ref_end]))
+    if sustain < 1e-8:
+        return None
+    t10 = sustain * 0.1
+    seg = env[noff_sample:]
+    below = np.where(seg < t10)[0]
+    if len(below) == 0:
+        return None
+    return float(below[0]) / sr * 1000
+
+
+def save_env_npz(frames, filename, onset=None):
+    """Save full normalized envelope as compressed npz for offline analysis."""
+    env = rms_env(frames, window_ms=0.5)
+    path = os.path.join(OUTPUT_DIR, filename)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    np.savez_compressed(path, env=env, onset=onset if onset else 0, sr=SR)
+    return path
+
+
+# ── Phase 0: Measurement validation ────────────────────────────────────────
+
+
+def phase_validate_latency(midi, cap, dry_run=False):
+    """0a. Latency stability — measure same params 5 times."""
+    r1_vals = [99, 50]
+    if dry_run:
+        print(f"Phase validate-latency: {len(r1_vals)} R1 × 5 trials")
+        return
+
+    results = []
+    print("  R1 Trial  onset_ms  rise_ms")
+    for r1 in r1_vals:
+        for trial in range(5):
+            kill_notes(midi)
+            send_params(midi, {
+                _P["r1"]: r1, _P["l1"]: 99,
+                _P["r2"]: 0, _P["l2"]: 99,
+                _P["ol"]: 99,
+            })
+            frames = record(midi, cap, duration=1.5)
+            onset = find_onset_rms(frames)
+            rise = measure_rise_rms(frames)
+            results.append({
+                "r1": r1, "trial": trial,
+                "onset_ms": f"{onset / SR * 1000:.2f}",
+                "rise_ms": f"{rise.get('rise_ms', 9999):.2f}" if rise.get("rise_ms") else "—",
+            })
+            print(f"  {r1:2d}  {trial:2d}     {onset / SR * 1000:.1f}     {rise.get('rise_ms', -1):.1f}" if rise.get('rise_ms') else f"  {r1:2d}  {trial:2d}     {onset / SR * 1000:.1f}     —")
+
+    onsets = [float(r["onset_ms"]) for r in results]
+    rises = [float(r["rise_ms"]) for r in results if r["rise_ms"] != "—"]
+    print(f"\n  Onset statistics: mean={np.mean(onsets):.1f}ms std={np.std(onsets):.1f}ms range=[{min(onsets):.1f}, {max(onsets):.1f}]ms")
+    if rises:
+        print(f"  Rise statistics:  mean={np.mean(rises):.1f}ms std={np.std(rises):.1f}ms")
+    write_csv("validate_latency.csv", ["r1", "trial", "onset_ms", "rise_ms"], results)
+
+
+def phase_validate_noise(midi, cap, dry_run=False):
+    """0c. Noise floor — record silence and measure RMS envelope level."""
+    if dry_run:
+        print("Phase validate-noise: record 2s silence")
+        return
+
+    kill_notes(midi)
+    print("  Recording 2s silence...")
+    cap.start()
+    time.sleep(2.1)
+    frames = cap.stop()
+
+    env = rms_env(frames, window_ms=1.0)
+    noise_level = float(np.median(env))
+    noise_std = float(np.std(env))
+    peak = float(np.max(env))
+    print(f"  Noise floor (median): {noise_level:.8f}")
+    print(f"  Noise std:            {noise_std:.8f}")
+    print(f"  Noise peak:           {peak:.8f}")
+    print(f"  Reliable threshold:   {noise_level * 10:.8f}")
+
+    # Also measure with a known good signal for reference
+    kill_notes(midi)
+    send_params(midi, {
+        _P["r1"]: 99, _P["l1"]: 99, _P["r2"]: 0, _P["l2"]: 99, _P["ol"]: 99,
+    })
+    frames_sig = record(midi, cap, duration=1.0)
+    onset = find_onset_rms(frames_sig)
+    env_sig = rms_env(frames_sig, window_ms=0.5)
+    sig_peak = float(np.max(env_sig))
+    snr_db = 20 * math.log10(sig_peak / max(noise_level, 1e-10))
+    print(f"  L=99 signal peak:    {sig_peak:.6f}")
+    print(f"  SNR:                 {snr_db:.1f} dB")
+
+    save_wav(cap, frames, "validate_noise.wav")
+
+
+def phase_validate_env(midi, cap, dry_run=False):
+    """0b. Envelope extraction comparison — compare Hilbert vs RMS."""
+    if dry_run:
+        print("Phase validate-env: record R1=10 slow attack for method comparison")
+        return
+
+    kill_notes(midi)
+    send_params(midi, {
+        _P["r1"]: 10, _P["l1"]: 99,
+        _P["r2"]: 0, _P["l2"]: 99, _P["ol"]: 99,
+    })
+    frames = record(midi, cap, duration=6.0)
+    onset = find_onset_rms(frames)
+    print(f"  Onset at {onset} samples ({onset/SR*1000:.1f}ms)")
+
+    # Method 1: RMS 0.5ms
+    env_05 = rms_env(frames, window_ms=0.5)
+    # Method 2: RMS 1ms
+    env_1 = rms_env(frames, window_ms=1.0)
+    # Method 3: RMS 5ms
+    env_5 = rms_env(frames, window_ms=5.0)
+
+    # Compare rise times from each method
+    for label, env in [("RMS 0.5ms", env_05), ("RMS 1.0ms", env_1), ("RMS 5.0ms", env_5)]:
+        seg = slice(onset, min(onset + int(SR * 5.0), len(env)))
+        env_seg = env[seg]
+        peak = float(np.max(env_seg))
+        t10 = np.where(env_seg > peak * 0.1)[0]
+        t90 = np.where(env_seg > peak * 0.9)[0]
+        if len(t10) > 0 and len(t90) > 0:
+            rise = (t90[0] - t10[0]) / SR * 1000
+            print(f"  {label}: rise_10_90={rise:.1f}ms  peak={peak:.6f}  n_attack={len(env_seg)}")
+        else:
+            print(f"  {label}: could not measure rise")
+
+    save_wav(cap, frames, "validate_env.wav")
+
+
+# ── Phase 1: R1 Attack (full sweep + shape) ───────────────────────────────
+
+
+def phase_r1_full(midi, cap, dry_run=False):
+    """1a. Full R1 sweep (0-99 every step) with improved measurement."""
+    r1_values = list(range(0, 100))
+    if dry_run:
+        print(f"Phase r1_full: {len(r1_values)} values (R1=0..99)")
+        print("  Config: L1=99 R2=0 L2=99 (sustain after attack)")
+        return
+
+    results = []
+    total = len(r1_values)
+    for i, r1 in enumerate(r1_values):
+        kill_notes(midi)
+        send_params(midi, {
+            _P["r1"]: r1, _P["l1"]: 99,
+            _P["r2"]: 0,  _P["l2"]: 99,
+            _P["ol"]: 99,
+        })
+        dur = 6.0 if r1 < 25 else (4.0 if r1 < 40 else 1.5)
+        frames = record(midi, cap, duration=dur)
+        rise = measure_rise_rms(frames)
+        onset = rise.get("onset", 0)
+        save_env_npz(frames, f"r1_curve_{r1:02d}.npz", onset=onset)
+        results.append({
+            "r1": r1,
+            "rise_ms": f"{rise['rise_ms']:.2f}" if rise.get("rise_ms") else "9999.00",
+            "peak": f"{rise.get('peak', 0):.8f}",
+            "onset_samples": onset,
+        })
+        print(f"  [{i+1:3d}/{total}] R1={r1:2d}  rise={rise.get('rise_ms', -1):.1f}ms" if rise.get("rise_ms") else f"  [{i+1:3d}/{total}] R1={r1:2d}  rise=None")
+
+    write_csv("r1_full.csv", ["r1", "rise_ms", "peak", "onset_samples"], results)
+
+
+def phase_r1_interaction(midi, cap, dry_run=False):
+    """1c. R1 × L1 interaction — does attack time depend on target level?"""
+    r1_vals = [99, 70, 50, 30, 10]
+    l1_vals = [99, 50, 20]
+    if dry_run:
+        print(f"Phase r1_interaction: {len(r1_vals)} R1 × {len(l1_vals)} L1 = {len(r1_vals)*len(l1_vals)} combos")
+        return
+
+    results = []
+    for r1 in r1_vals:
+        for l1 in l1_vals:
+            kill_notes(midi)
+            send_params(midi, {
+                _P["r1"]: r1, _P["l1"]: l1,
+                _P["r2"]: 0,  _P["l2"]: l1,  # sustain at target level
+                _P["ol"]: 99,
+            })
+            dur = 6.0 if r1 < 25 else (4.0 if r1 < 40 else 1.5)
+            frames = record(midi, cap, duration=dur)
+            rise = measure_rise_rms(frames)
+            results.append({
+                "r1": r1, "l1": l1,
+                "rise_ms": f"{rise['rise_ms']:.2f}" if rise.get("rise_ms") else "—",
+            })
+            print(f"  R1={r1:2d} L1={l1:2d} rise={rise.get('rise_ms', -1):.1f}ms" if rise.get("rise_ms") else f"  R1={r1:2d} L1={l1:2d} rise=None")
+
+    write_csv("r1_interaction.csv", ["r1", "l1", "rise_ms"], results)
+
+
+# ── Phase 2: R2/R3 Decay (model discovery) ────────────────────────────────
+
+
+def phase_r2_grid(midi, cap, dry_run=False):
+    """2a. R2 × L2 grid — test if decay speed depends on target distance."""
+    r2_vals = [10, 20, 30, 40, 50, 60, 70, 80, 90, 99]
+    l2_vals = [25, 50, 75, 99]
+    if dry_run:
+        print(f"Phase r2_grid: {len(r2_vals)}×{len(l2_vals)}={len(r2_vals)*len(l2_vals)} combos")
+        print("  Config: L1=99 R3=99 L3=0 (cut off after decay1)")
+        return
+
+    results = []
+    total = len(r2_vals) * len(l2_vals)
+    idx = 0
+    for r2 in r2_vals:
+        for l2 in l2_vals:
+            idx += 1
+            kill_notes(midi)
+            send_params(midi, {
+                _P["r1"]: 99, _P["l1"]: 99,
+                _P["r2"]: r2,  _P["l2"]: l2,
+                _P["r3"]: 99,  _P["l3"]: 0,
+                _P["ol"]: 99,
+            })
+            dur = 8.0 if r2 <= 20 else (5.0 if r2 <= 40 else (3.0 if r2 <= 60 else 2.0))
+            frames = record(midi, cap, duration=dur)
+            hl = measure_half_life_rms(frames, peak_max_s=0.2)
+            save_wav(cap, frames, f"r2_grid_{r2:02d}_{l2:02d}.wav")
+            results.append({
+                "r2": r2, "l2": l2,
+                "half_life_ms": f"{hl:.2f}" if hl else "9999.00",
+            })
+            print(f"  [{idx:2d}/{total}] R2={r2:2d} L2={l2:2d}  hl={hl:.1f}ms" if hl else f"  [{idx:2d}/{total}] R2={r2:2d} L2={l2:2d}  hl=None")
+
+    write_csv("r2_grid.csv", ["r2", "l2", "half_life_ms"], results)
+
+
+def phase_r2_l0(midi, cap, dry_run=False):
+    """2b. R2 L2=0 — quantify L=0 special behavior."""
+    r2_vals = [10, 20, 30, 40, 50, 60, 70, 80, 90, 99]
+    configs = [
+        ("R3=0_no_cut", {"r3": 0, "l3": 0}),
+        ("R3=99_cut", {"r3": 99, "l3": 0}),
+        ("L2=1_near_zero", {}),  # special: l2=1, not 0
+    ]
+    if dry_run:
+        print(f"Phase r2_l0: {len(r2_vals)} R2 × {len(configs)} configs = {len(r2_vals)*len(configs)} combos")
+        return
+
+    results = []
+    total = len(r2_vals) * len(configs)
+    idx = 0
+    for r2 in r2_vals:
+        for cfg_name, cfg_extra in configs:
+            idx += 1
+            kill_notes(midi)
+            if cfg_name == "L2=1_near_zero":
+                params = {
+                    _P["r1"]: 99, _P["l1"]: 99,
+                    _P["r2"]: r2,  _P["l2"]: 1,
+                    _P["r3"]: 0,   _P["l3"]: 0,
+                    _P["ol"]: 99,
+                }
+            else:
+                params = {
+                    _P["r1"]: 99, _P["l1"]: 99,
+                    _P["r2"]: r2,  _P["l2"]: 0,
+                    _P["r3"]: cfg_extra["r3"], _P["l3"]: cfg_extra["l3"],
+                    _P["ol"]: 99,
+                }
+            send_params(midi, params)
+            dur = 8.0 if r2 <= 20 else (5.0 if r2 <= 40 else 3.0)
+            frames = record(midi, cap, duration=dur)
+            hl = measure_half_life_rms(frames, peak_max_s=0.2)
+            save_wav(cap, frames, f"r2_l0_{r2:02d}_{cfg_name}.wav")
+            results.append({
+                "r2": r2, "config": cfg_name,
+                "half_life_ms": f"{hl:.2f}" if hl else "9999.00",
+            })
+            print(f"  [{idx:2d}/{total}] R2={r2:2d} {cfg_name}  hl={hl:.1f}ms" if hl else f"  [{idx:2d}/{total}] R2={r2:2d} {cfg_name}  hl=None")
+
+    write_csv("r2_l0.csv", ["r2", "config", "half_life_ms"], results)
+
+
+def phase_r3_grid(midi, cap, dry_run=False):
+    """2d. R3 × L3 grid (same as R2 but for decay2)."""
+    r3_vals = [10, 20, 30, 40, 50, 60, 70, 80, 90, 99]
+    l3_vals = [25, 50, 75, 99]
+    if dry_run:
+        print(f"Phase r3_grid: {len(r3_vals)}×{len(l3_vals)}={len(r3_vals)*len(l3_vals)} combos")
+        print("  Config: L1=99 R2=99 L2=99 (skip decay1)")
+        return
+
+    results = []
+    total = len(r3_vals) * len(l3_vals)
+    idx = 0
+    for r3 in r3_vals:
+        for l3 in l3_vals:
+            idx += 1
+            kill_notes(midi)
+            send_params(midi, {
+                _P["r1"]: 99, _P["l1"]: 99,
+                _P["r2"]: 99, _P["l2"]: 99,
+                _P["r3"]: r3,  _P["l3"]: l3,
+                _P["r4"]: 99,  _P["l4"]: 0,
+                _P["ol"]: 99,
+            })
+            dur = 8.0 if r3 <= 20 else (5.0 if r3 <= 40 else (3.0 if r3 <= 60 else 2.0))
+            frames = record(midi, cap, duration=dur)
+            hl = measure_half_life_rms(frames, peak_max_s=0.2)
+            save_wav(cap, frames, f"r3_grid_{r3:02d}_{l3:02d}.wav")
+            results.append({
+                "r3": r3, "l3": l3,
+                "half_life_ms": f"{hl:.2f}" if hl else "9999.00",
+            })
+            print(f"  [{idx:2d}/{total}] R3={r3:2d} L3={l3:2d}  hl={hl:.1f}ms" if hl else f"  [{idx:2d}/{total}] R3={r3:2d} L3={l3:2d}  hl=None")
+
+    write_csv("r3_grid.csv", ["r3", "l3", "half_life_ms"], results)
+
+
+# ── Phase 3: R4 Release (full sweep) ──────────────────────────────────────
+
+
+def phase_r4_full(midi, cap, dry_run=False):
+    """3a. Full R4 sweep (0-99 every step) with improved measurement."""
+    r4_values = list(range(0, 100))
+    note_off_t = 1.0
+    if dry_run:
+        print(f"Phase r4_full: {len(r4_values)} values (R4=0..99)")
+        print(f"  Config: L1=99 R2=0 L2=99 note_off@{note_off_t}s")
+        return
+
+    results = []
+    total = len(r4_values)
+    for i, r4 in enumerate(r4_values):
+        kill_notes(midi)
+        send_params(midi, {
+            _P["r1"]: 99, _P["l1"]: 99,
+            _P["r2"]: 0,  _P["l2"]: 99,
+            _P["r4"]: r4,
+            _P["ol"]: 99,
+        })
+        release_win = 5.0 if r4 <= 30 else 2.0
+        dur = note_off_t + release_win
+        frames = record(midi, cap, duration=dur, note_off_time=note_off_t)
+        t10 = measure_t10_rms(frames, note_off_t)
+        save_env_npz(frames, f"r4_curve_{r4:02d}.npz")
+        results.append({
+            "r4": r4,
+            "t10_ms": f"{t10:.2f}" if t10 else "9999.00",
+        })
+        print(f"  [{i+1:3d}/{total}] R4={r4:2d}  t10={t10:.1f}ms" if t10 else f"  [{i+1:3d}/{total}] R4={r4:2d}  t10=None")
+
+    write_csv("r4_full.csv", ["r4", "t10_ms"], results)
+
+
+def phase_r4_leveldep(midi, cap, dry_run=False):
+    """3c. R4 level dependence — does release time depend on sustain level?"""
+    r4_vals = [30, 50, 71, 99]
+    sustain_levels = [99, 50]
+    note_off_t = 1.0
+    if dry_run:
+        print(f"Phase r4_leveldep: {len(r4_vals)} R4 × {len(sustain_levels)} sustain = {len(r4_vals)*len(sustain_levels)} combos")
+        return
+
+    results = []
+    for r4 in r4_vals:
+        for sl in sustain_levels:
+            kill_notes(midi)
+            send_params(midi, {
+                _P["r1"]: 99, _P["l1"]: sl,
+                _P["r2"]: 0,  _P["l2"]: sl,
+                _P["r4"]: r4,
+                _P["ol"]: 99,
+            })
+            dur = note_off_t + 2.0
+            frames = record(midi, cap, duration=dur, note_off_time=note_off_t)
+            t10 = measure_t10_rms(frames, note_off_t)
+            results.append({
+                "r4": r4, "sustain_level": sl,
+                "t10_ms": f"{t10:.2f}" if t10 else "9999.00",
+            })
+            print(f"  R4={r4:2d} sustain=L{sl}: t10={t10:.1f}ms" if t10 else f"  R4={r4:2d} sustain=L{sl}: t10=None")
+
+    write_csv("r4_leveldep.csv", ["r4", "sustain_level", "t10_ms"], results)
+
+
+# ── Phase 4: 128 SINE Full Envelope ────────────────────────────────────────
+
+
+def phase_shape128(midi, cap, dry_run=False):
+    """4a. Record 128 SINE full envelope (OP6 parameters only)."""
+    if dry_run:
+        print("Phase shape128: record 128 SINE OP6 envelope")
+        print("  Config: R1=99 R2=10 R3=27 R4=71 L1=99 L2=88 L3=0 L4=0 OL=99")
+        return
+
+    kill_notes(midi)
+    send_params(midi, {
+        _P["r1"]: 99, _P["l1"]: 99,
+        _P["r2"]: 10, _P["l2"]: 88,
+        _P["r3"]: 27, _P["l3"]: 0,
+        _P["r4"]: 71, _P["l4"]: 0,
+        _P["ol"]: 99,
+    })
+    frames = record(midi, cap, duration=4.0, note_off_time=1.5)
+    onset = find_onset_rms(frames)
+    env = rms_env(frames, window_ms=0.5)
+
+    print(f"  Onset: {onset} samples ({onset/SR*1000:.1f}ms)")
+    print(f"  Duration: {len(frames)} samples ({len(frames)/SR:.1f}s)")
+
+    # Extract envelope at key points
+    t_points = [0, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 1200, 1400,
+                1500, 1520, 1550, 1600, 1700, 1800, 2000, 2500]
+    peak = float(np.max(env[onset:onset + int(0.3 * SR)]))
+    print(f"  Peak RMS: {peak:.6f}")
+    print(f"  t(ms)  env_norm")
+    for t_ms in t_points:
+        idx = onset + int(t_ms / 1000 * SR)
+        if idx < len(env):
+            val = env[idx] / max(peak, 1e-10)
+            print(f"  {t_ms:5d}  {val:.4f}")
+
+    save_wav(cap, frames, "shape128_hw.wav")
+    save_env_npz(frames, "shape128_env.npz", onset=onset)
+
+    # Render SIM for comparison
+    print("\n  Rendering SIM equivalent...")
+    from vaver.test.sysex_params import DX7Synth
+    from vaver.test.envelope_data import LEVEL_TABLE
+    voice = bytearray(156)
+    voice[134] = 32
+    voice[135] = 0
+    for i in range(126, 134):
+        voice[i] = 99 if i < 130 else 50
+    op6_base = 105
+    voice[op6_base + 0] = 99; voice[op6_base + 1] = 10
+    voice[op6_base + 2] = 27; voice[op6_base + 3] = 71
+    voice[op6_base + 4] = 99; voice[op6_base + 5] = 88
+    voice[op6_base + 6] = 0;  voice[op6_base + 7] = 0
+    voice[op6_base + 16] = 99
+    voice[op6_base + 17] = 0; voice[op6_base + 18] = 16
+    synth = DX7Synth(voice)
+
+    sim_audio = synth.render(60, 100, duration=4.0, sr=SR, output_gain=1.0, note_off_time=1.5)
+    # Scale SIM to int16 matching HW peak
+    sim_peak_internal = float(np.max(np.abs(sim_audio)))
+    scale = peak / max(sim_peak_internal, 1e-10)
+    sim_int16 = (sim_audio * scale * 32767).astype(np.int16)
+    from scipy.io import wavfile
+    sim_path = os.path.join(OUTPUT_DIR, "shape128_sim.wav")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    wavfile.write(sim_path, SR, sim_int16)
+    print(f"  Saved SIM: {sim_path}")
+    print(f"  internal peak={sim_peak_internal:.6f} scale={scale:.1f}")
+
+
 # ── Main ────────────────────────────────────────────────────────────────────
+
 
 ALL_MEASUREMENT_PHASES = [
     "outlevel", "r1", "levels", "r2", "r3", "r4",
@@ -991,6 +1536,22 @@ PHASE_DISPATCH = {
     "r4": phase_r4,
     "update": phase_update,
     "validate": phase_validate,
+    # Phase 0: validation
+    "valLatency": phase_validate_latency,
+    "valNoise": phase_validate_noise,
+    "valEnv": phase_validate_env,
+    # Phase 1: R1 attack
+    "r1Full": phase_r1_full,
+    "r1Int": phase_r1_interaction,
+    # Phase 2: R2/R3 decay
+    "r2Grid": phase_r2_grid,
+    "r2L0": phase_r2_l0,
+    "r3Grid": phase_r3_grid,
+    # Phase 3: R4 release
+    "r4Full": phase_r4_full,
+    "r4Ld": phase_r4_leveldep,
+    # Phase 4: 128 SINE
+    "shape128": phase_shape128,
 }
 
 
