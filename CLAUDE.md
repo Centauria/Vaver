@@ -51,7 +51,8 @@ vaver/
 │   ├── analyze_envelope.py    # Envelope shape analyzer (linear/exp/stretched exp)
 │   ├── capture_shape_experiments.py  # Targeted HW envelope experiments
 │   ├── render_shape_experiments.py   # SIM equivalent + comparison
-│   └── compare_envelopes.py   # Onset-aligned HW vs SIM envelope comparison
+│   ├── compare_envelopes.py   # Onset-aligned HW vs SIM envelope comparison
+│   └── export_samples.py      # Export HW/SIM comparison samples (12 configs)
 ├── tests/                     # pytest unit tests
 ├── docs/
 │   └── findings.md            # All discoveries & calibration data
@@ -173,6 +174,7 @@ L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板�
 - `results/eg_calibration/outlevel.csv` — OutLevel 振幅
 - `results/eg_calibration/validate_128sine_hw.wav` — 128 SINE HW 实录
 - `results/eg_calibration/validate_128sine_sim.wav` — SIM 渲染对照
+- `results/compare_samples/*_hw.wav` + `*_sim.wav` — 12 组 EG 变体对照样本（单声道，便于人工对比）
 
 ### 4. Simulator 实现
 
@@ -192,6 +194,8 @@ L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板�
 - Attack shape 模型：delayed-exponential（R²<0.85），HW 数据显示 stretched exponential 更合适（R²>0.99）
 - L=0 特殊行为：target level=0 时 FM-1 强制快速衰减（即使 Rate 很低），SIM 未实现
 - R4≥60 高速释放时 T10 测量受 5ms search-start skip 影响，可能偏低
+- **SIM 频率漂移**：部分配置的 SIM 输出在约 3.9s 处出现 +20Hz 的频率跳变，怀疑与 Pitch EG 或 LFO 的数值累积误差有关
+- **R1=0 instant jump 未实现**：SIM 在 R1=0 时无输出（peak=0.0000），而 HW 正常
 
 #### 校准—模拟器闭环
 
@@ -211,7 +215,8 @@ uv run python scripts/calibrate_v2.py --phase validate  # 128 SINE HW vs SIM 对
 | `results/eg_calibration/*.csv` | Latest R1-R4/L1-L4 measurement data |
 | `results/read_calibration.m` | MATLAB reader/plotter |
 | `scripts/calibrate_v2.py` | Unified calibration script (replaces calibrate_eg.py) |
-| `scripts/exp_freqfine.py` | FreqFine linear ratio verification experiment
+| `scripts/exp_freqfine.py` | FreqFine linear ratio verification experiment |
+| `scripts/export_samples.py` | Export HW vs SIM comparison samples (12 configs, stereo-to-mono) |
 
 ## 使用方式
 
@@ -230,6 +235,25 @@ from src.vaver.test.sysex_params import DX7Synth, load_yaml_voice
 synth = DX7Synth(load_yaml_voice('128 SINE.yaml'))
 audio = synth.render(60, 100, output_gain=0.08, note_off_time=1.5, duration=2.0)
 ```
+
+### 导出人工审核样本
+```bash
+# 生成 12 组 128 SINE 变体的 HW/SIM 配对样本
+uv run python scripts/export_samples.py
+
+# 选择特定配置
+uv run python scripts/export_samples.py --configs attack_slow,decay1_show
+
+# 指定 note_off 时间和总时长
+uv run python scripts/export_samples.py --note-off 2.0 --duration 5.0
+```
+
+导出说明：
+- 基于 `128 SINE.yaml`，仅修改 OP6 的 EG 参数
+- HW 录音保持双声道原始采集，内部比较时转换为单声道
+- 保存的 HW WAV 文件为单声道（左右声道混合），方便人类对比
+- SIM 输出为单声道 int16
+- 文件名包含完整 EG 参数，如 `R1=40_L1=99_R2=30_L2=50_R3=0_L3=50_R4=0_L4=50_hw.wav`
 
 ## CLI 参考
 

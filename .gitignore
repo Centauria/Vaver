@@ -28,3 +28,6 @@ recordings/
 
 # wav tmp
 *.vs
+
+# Temporary scripts and data
+tmp/
