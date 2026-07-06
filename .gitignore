@@ -26,6 +26,9 @@ Thumbs.db
 *.flac
 recordings/
 
+# Results (output data — keep out of repo)
+results/
+
 # wav tmp
 *.vs
 
