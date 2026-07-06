@@ -35,6 +35,8 @@ import math
 import os
 import sys
 import time
+import copy
+import yaml
 from collections import defaultdict
 from pathlib import Path
 
@@ -780,81 +782,210 @@ def _lookup_level_amp(level, level_amp):
 
 # ── Phase 7: Validation (128 SINE) ───────────────────────────────────────────
 
+_OP6_OFFSETS = {
+    "Rate 1": 0, "Rate 2": 1, "Rate 3": 2, "Rate 4": 3,
+    "Level 1": 4, "Level 2": 5, "Level 3": 6, "Level 4": 7,
+    "BreakPoint": 8, "L Depth": 9, "R Depth": 10,
+    "L Curve": 11, "R Curve": 12, "Detune": 13,
+    "A ModSense": 14, "KeyVelocity": 15, "Out Level": 16,
+    "OscMode": 17, "FreqCoarse": 18, "FreqFine": 19, "RateScale": 20,
+}
+
+
+def _config_to_filename(cfg):
+    """Generate filename from EG parameters."""
+    op = cfg["op6"]
+    parts = [
+        f"R1={op.get('Rate 1', 0)}",
+        f"L1={op.get('Level 1', 0)}",
+        f"R2={op.get('Rate 2', 0)}",
+        f"L2={op.get('Level 2', 0)}",
+        f"R3={op.get('Rate 3', 0)}",
+        f"L3={op.get('Level 3', 0)}",
+        f"R4={op.get('Rate 4', 0)}",
+        f"L4={op.get('Level 4', 0)}",
+    ]
+    return "_".join(parts)
+
+
+def _load_base_voice():
+    base_yaml = os.path.join(os.path.dirname(__file__), "..", "128 SINE.yaml")
+    with open(base_yaml, "r") as fh:
+        return yaml.safe_load(fh)
+
+
+def _apply_overrides(base, op_key, overrides):
+    out = copy.deepcopy(base)
+    op = out[op_key]
+    for k, v in overrides.items():
+        op[k] = v
+    return out
+
+
+def _save_temp_yaml(voice, name):
+    os.makedirs("tmp", exist_ok=True)
+    path = os.path.join("tmp", f"{name}.yaml")
+    with open(path, "w") as fh:
+        yaml.dump(voice, fh, default_flow_style=False, sort_keys=False)
+    return path
+
+
+def _stereo_to_mono_int16(frames):
+    """Mix stereo int16 frames to mono int16 by averaging channels."""
+    mono_f64 = frames.astype(np.float64).mean(axis=1)
+    return np.clip(mono_f64, -32768, 32767).astype(np.int16)
+
+
+# Configurations for validate phase (128 SINE variants)
+_VALIDATE_CONFIGS = {
+    "attack_slow": {
+        "desc": "Slow attack (R1=25, R2=0, L2=99) — clear attack ramp, no decay",
+        "note_off_time": 3.0,
+        "duration": 6.0,
+        "op6": {"Rate 1": 25, "Rate 2": 0, "Level 2": 99, "Rate 3": 0, "Level 3": 99, "Rate 4": 0, "Level 4": 99},
+    },
+    "decay1_show": {
+        "desc": "Decay1 visible (R1=40, R2=30, L2=50, R3=0, L3=50) — fast attack, then decay1 to sustain",
+        "note_off_time": 2.5,
+        "duration": 4.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 30, "Level 2": 50, "Rate 3": 0, "Level 3": 50, "Rate 4": 0, "Level 4": 50},
+    },
+    "decay2_show": {
+        "desc": "Decay2 visible (R1=40, R2=0, L2=99, R3=35, L3=30) — fast attack, hold, then decay2",
+        "note_off_time": 2.5,
+        "duration": 4.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 0, "Level 2": 99, "Rate 3": 35, "Level 3": 30, "Rate 4": 0, "Level 4": 30},
+    },
+    "release_show": {
+        "desc": "Release visible (R1=40, R2=0, L2=99, R3=0, L3=99, R4=35, L4=0) — fast attack, long sustain, then release",
+        "note_off_time": 2.0,
+        "duration": 5.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 0, "Level 2": 99, "Rate 3": 0, "Level 3": 99, "Rate 4": 35, "Level 4": 0},
+    },
+    "release_slow_to_zero": {
+        "desc": "Slow release to zero (R1=40, R2=0, L2=99, R3=0, L3=99, R4=20, L4=0) — L=0 special behavior",
+        "note_off_time": 2.0,
+        "duration": 6.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 0, "Level 2": 99, "Rate 3": 0, "Level 3": 99, "Rate 4": 20, "Level 4": 0},
+    },
+    "release_fast": {
+        "desc": "Fast release (R1=40, R2=0, L2=99, R3=0, L3=99, R4=71, L4=0) — R4=71 T10=29ms",
+        "note_off_time": 2.0,
+        "duration": 5.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 0, "Level 2": 99, "Rate 3": 0, "Level 3": 99, "Rate 4": 71, "Level 4": 0},
+    },
+    "r2_l2_low": {
+        "desc": "R2=20 L2=25 — low level decay1 (R2 L2 dependency)",
+        "note_off_time": 2.5,
+        "duration": 5.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 20, "Level 2": 25, "Rate 3": 0, "Level 3": 25, "Rate 4": 0, "Level 4": 25},
+    },
+    "r2_l2_high": {
+        "desc": "R2=20 L2=75 — high level decay1 (R2 L2 dependency)",
+        "note_off_time": 2.5,
+        "duration": 5.0,
+        "op6": {"Rate 1": 40, "Level 1": 99, "Rate 2": 20, "Level 2": 75, "Rate 3": 0, "Level 3": 75, "Rate 4": 0, "Level 4": 75},
+    },
+    "full_adsr": {
+        "desc": "Full ADSR (R1=30, L1=99, R2=40, L2=70, R3=30, L3=50, R4=40, L4=0)",
+        "note_off_time": 2.0,
+        "duration": 4.5,
+        "op6": {"Rate 1": 30, "Level 1": 99, "Rate 2": 40, "Level 2": 70, "Rate 3": 30, "Level 3": 50, "Rate 4": 40, "Level 4": 0},
+    },
+    "fast_attack": {
+        "desc": "Fast attack + decay (R1=70, R2=50, L2=50, R3=50, L3=25) — quick but visible",
+        "note_off_time": 1.5,
+        "duration": 3.5,
+        "op6": {"Rate 1": 70, "Level 1": 99, "Rate 2": 50, "Level 2": 50, "Rate 3": 50, "Level 3": 25, "Rate 4": 0, "Level 4": 25},
+    },
+}
+
 
 def phase_validate(midi, cap, dry_run=False):
-    """Record 128 SINE preset and compare with simulator."""
+    """Record 128 SINE preset variants and compare with simulator."""
     if dry_run:
-        print("Phase validate: record 128 SINE, render SIM, compare")
+        print("Phase validate: record multiple 128 SINE variants, render SIM, compare")
         return
 
-    # ─── HW Recording ────────────────────────────────────────────────
-    kill_notes(midi)
-    send_params(midi, {
-        _P["r1"]: 99, _P["l1"]: 99,
-        _P["r2"]: 10, _P["l2"]: 88,
-        _P["r3"]: 27, _P["l3"]: 0,
-        _P["r4"]: 71, _P["l4"]: 0,
-        _P["ol"]: 99,
-    })
-    frames = record(midi, cap, duration=4.0, note_off_time=1.5)
-    mono = to_mono_f64(frames)
-    onset, noise = find_onset(mono)
-    env = rms_envelope(mono, window_ms=0.5)
-
-    save_wav(cap, frames, "validate_128sine_hw.wav")
-
-    # Use wider RMS window (5ms) for smoother envelope comparison
-    env = rms_envelope(mono, window_ms=5.0)
-
-    peak = float(np.max(env[onset:onset + int(0.3 * SR)]))
-    print(f"  HW onset: {onset} samples ({onset / SR * 1000:.1f}ms)")
-    print(f"  HW peak:  {peak:.6f}")
-    print(f"  HW noise: {noise:.8f}")
-    print(f"\n  {'t(ms)':>7s}  {'env HW':>10s}  {'norm HW':>10s}")
-    for t_ms in [0, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 1200, 1400,
-                 1500, 1520, 1550, 1600, 1700, 1800, 2000, 2500]:
-        idx = onset + int(t_ms / 1000 * SR)
-        if idx < len(env):
-            val = env[idx]
-            print(f"  {t_ms:5d}   {val:.6f}   {val / max(peak, 1e-10):.4f}")
-
-    # ─── SIM Rendering ───────────────────────────────────────────────
-    print("\n  Rendering SIM equivalent...")
+    from scipy.io import wavfile
     from vaver.test.sysex_params import DX7Synth, load_yaml_voice
 
-    voice = load_yaml_voice(os.path.join(os.path.dirname(__file__), "..", "128 SINE.yaml"))
-    op6 = 105
-    print(f"  Loaded 128 SINE.yaml OP6: R2={voice[op6+1]} R3={voice[op6+2]} L2={voice[op6+5]} L3={voice[op6+6]} FC={voice[op6+18]}")
+    base = _load_base_voice()
+    compare_dir = os.path.join("results", "compare_samples")
+    os.makedirs(compare_dir, exist_ok=True)
 
-    synth = DX7Synth(voice)
-    sim_audio = synth.render(60, 100, duration=4.0, sr=SR,
-                             output_gain=1.0, note_off_time=1.5)
+    for name, cfg in _VALIDATE_CONFIGS.items():
+        fname = _config_to_filename(cfg)
+        print(f"\n{'='*60}")
+        print(f"Config: {name} — {cfg['desc']}")
+        print(f"{'='*60}")
 
-    sim_peak = float(np.max(np.abs(sim_audio)))
-    scale = peak / max(sim_peak, 1e-10)
-    sim_int16 = (sim_audio * scale * 32767).astype(np.int16)
+        voice = _apply_overrides(base, "OP6", cfg["op6"])
+        yaml_path = _save_temp_yaml(voice, fname)
 
-    from scipy.io import wavfile
-    sim_path = os.path.join(OUTPUT_DIR, "validate_128sine_sim.wav")
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    wavfile.write(sim_path, SR, sim_int16)
-    print(f"  SIM saved: {sim_path}")
-    print(f"  SIM internal peak: {sim_peak:.6f}")
-    print(f"  Scale factor: {scale:.1f}")
+        nof = cfg["note_off_time"]
+        dur = cfg["duration"]
 
-    # ─── Envelope comparison ─────────────────────────────────────────
-    sim_env = rms_envelope(sim_audio.astype(np.float64), window_ms=5.0)
-    sim_peak_env = float(np.max(sim_env))
-    sim_norm = sim_env / max(sim_peak_env, 1e-10)
+        # ── HW Recording ────────────────────────────────────────────────
+        print(f"  Recording HW ({dur}s, note_off={nof}s)...")
+        kill_notes(midi)
+        send_params(midi, {
+            _P["r1"]: cfg["op6"]["Rate 1"], _P["l1"]: cfg["op6"].get("Level 1", 0),
+            _P["r2"]: cfg["op6"]["Rate 2"], _P["l2"]: cfg["op6"].get("Level 2", 0),
+            _P["r3"]: cfg["op6"]["Rate 3"], _P["l3"]: cfg["op6"].get("Level 3", 0),
+            _P["r4"]: cfg["op6"]["Rate 4"], _P["l4"]: cfg["op6"].get("Level 4", 0),
+            _P["ol"]: 99,
+        })
+        frames = record(midi, cap, duration=dur, note_off_time=nof)
+        hw_mono = to_mono_f64(frames)
+        hw_peak = float(np.max(np.abs(hw_mono)))
+        
+        # Mix stereo to mono for saved file
+        hw_mono_int16 = _stereo_to_mono_int16(frames)
+        hw_path = os.path.join(compare_dir, f"{fname}_hw.wav")
+        wavfile.write(hw_path, SR, hw_mono_int16)
+        print(f"  Saved HW: {hw_path}  peak={hw_peak:.6f}")
 
-    print(f"\n  {'t(ms)':>7s}  {'HW_norm':>10s}  {'SIM_norm':>10s}  {'diff':>10s}")
-    for t_ms in [0, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 1500, 1550, 1600, 1800]:
-        hw_idx = onset + int(t_ms / 1000 * SR)
-        sim_idx = int(t_ms / 1000 * SR)
-        hw_val = env[hw_idx] / max(peak, 1e-10) if hw_idx < len(env) else 0.0
-        sim_val = sim_norm[sim_idx] if sim_idx < len(sim_norm) else 0.0
-        diff = hw_val - sim_val
-        print(f"  {t_ms:5d}   {hw_val:.4f}     {sim_val:.4f}     {diff:+.4f}")
+        # ── SIM Rendering ───────────────────────────────────────────────
+        print(f"  Rendering SIM...")
+        voice = load_yaml_voice(yaml_path)
+        synth = DX7Synth(voice)
+        sim_audio = synth.render(60, 100, duration=dur, sr=SR,
+                                 output_gain=1.0, note_off_time=nof)
+        sim_peak = float(np.max(np.abs(sim_audio)))
+        scale = hw_peak / max(sim_peak, 1e-10)
+        sim_int16 = (sim_audio * scale * 32767).astype(np.int16)
+        sim_path = os.path.join(compare_dir, f"{fname}_sim.wav")
+        wavfile.write(sim_path, SR, sim_int16)
+        print(f"  Saved SIM: {sim_path}  peak={sim_peak:.6f}  scale={scale:.2f}")
+
+        # ── Envelope comparison ─────────────────────────────────────────
+        hw_env = rms_envelope(hw_mono, window_ms=5.0)
+        sim_env = rms_envelope(sim_audio.astype(np.float64), window_ms=5.0)
+
+        def find_onset(env):
+            noise_seg = env[:int(0.05 * SR)]
+            noise_floor = float(np.percentile(noise_seg, 95)) if len(noise_seg) > 0 else 1e-8
+            threshold = noise_floor * 20
+            above = np.where(env > threshold)[0]
+            return int(above[0]) if len(above) > 0 else 0
+
+        hw_onset = find_onset(hw_env)
+        sim_onset = find_onset(sim_env)
+        hw_pk = float(np.max(hw_env[hw_onset:hw_onset + int(0.3 * SR)]))
+        sim_pk = float(np.max(sim_env[sim_onset:sim_onset + int(0.3 * SR)]))
+
+        print(f"\n  {'t_ms':>6}  {'HW':>8}  {'SIM':>8}  {'diff':>8}")
+        for t_ms in [0, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 1500, 2000]:
+            hw_idx = hw_onset + int(t_ms / 1000 * SR)
+            sim_idx = sim_onset + int(t_ms / 1000 * SR)
+            hw_val = hw_env[hw_idx] / max(hw_pk, 1e-10) if hw_idx < len(hw_env) else 0.0
+            sim_val = sim_env[sim_idx] / max(sim_pk, 1e-10) if sim_idx < len(sim_env) else 0.0
+            diff = hw_val - sim_val
+            if abs(hw_val) > 1e-6 or abs(sim_val) > 1e-6:
+                print(f"  {t_ms:5d}   {hw_val:+.4f}   {sim_val:+.4f}   {diff:+.4f}")
+
+    print(f"\nAll samples saved to: {compare_dir}")
 
 
 # ── Phase U: Generate envelope_data.py ────────────────────────────────────────

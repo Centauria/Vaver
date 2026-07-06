@@ -46,13 +46,13 @@ vaver/
 │   ├── calibrate_levels*.py   # Level amplitude measurement
 │   ├── calibrate_rates*.py    # Rate time measurement
 │   ├── calibrate_eg.py        * Unified calibration script (latest)
+│   ├── calibrate_v2.py        * Latest calibration + validation (12 HW/SIM sample configs)
 │   ├── render_compare.py      # Hardware vs simulator render
 │   ├── measure_envelope.py    # Original envelope measurement
 │   ├── analyze_envelope.py    # Envelope shape analyzer (linear/exp/stretched exp)
 │   ├── capture_shape_experiments.py  # Targeted HW envelope experiments
 │   ├── render_shape_experiments.py   # SIM equivalent + comparison
-│   ├── compare_envelopes.py   # Onset-aligned HW vs SIM envelope comparison
-│   └── export_samples.py      # Export HW/SIM comparison samples (12 configs)
+│   └── compare_envelopes.py   # Onset-aligned HW vs SIM envelope comparison
 ├── tests/                     # pytest unit tests
 ├── docs/
 │   └── findings.md            # All discoveries & calibration data
@@ -214,9 +214,8 @@ uv run python scripts/calibrate_v2.py --phase validate  # 128 SINE HW vs SIM 对
 | `docs/findings.md` | All discoveries & calibration data |
 | `results/eg_calibration/*.csv` | Latest R1-R4/L1-L4 measurement data |
 | `results/read_calibration.m` | MATLAB reader/plotter |
-| `scripts/calibrate_v2.py` | Unified calibration script (replaces calibrate_eg.py) |
+| `scripts/calibrate_v2.py` | Unified calibration script (replaces calibrate_eg.py), also exports HW/SIM comparison samples |
 | `scripts/exp_freqfine.py` | FreqFine linear ratio verification experiment |
-| `scripts/export_samples.py` | Export HW vs SIM comparison samples (12 configs, stereo-to-mono) |
 
 ## 使用方式
 
@@ -239,21 +238,18 @@ audio = synth.render(60, 100, output_gain=0.08, note_off_time=1.5, duration=2.0)
 ### 导出人工审核样本
 ```bash
 # 生成 12 组 128 SINE 变体的 HW/SIM 配对样本
-uv run python scripts/export_samples.py
+uv run python scripts/calibrate_v2.py --phase validate
 
-# 选择特定配置
-uv run python scripts/export_samples.py --configs attack_slow,decay1_show
-
-# 指定 note_off 时间和总时长
-uv run python scripts/export_samples.py --note-off 2.0 --duration 5.0
+# 选择特定配置（dry-run 模式，仅列出配置）
+uv run python scripts/calibrate_v2.py --phase validate --dry-run
 ```
 
 导出说明：
 - 基于 `128 SINE.yaml`，仅修改 OP6 的 EG 参数
-- HW 录音保持双声道原始采集，内部比较时转换为单声道
-- 保存的 HW WAV 文件为单声道（左右声道混合），方便人类对比
+- HW 录音保持双声道原始采集，保存时混合为单声道（方便人类对比）
 - SIM 输出为单声道 int16
 - 文件名包含完整 EG 参数，如 `R1=40_L1=99_R2=30_L2=50_R3=0_L3=50_R4=0_L4=50_hw.wav`
+- 保存路径：`results/compare_samples/`
 
 ## CLI 参考
 
