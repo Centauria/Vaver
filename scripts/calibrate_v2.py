@@ -575,16 +575,17 @@ def phase_r1(midi, cap, dry_run=False):
 
 
 def phase_r2(midi, cap, dry_run=False):
-    """Measure R2 decay half-life (grid: 10 R2 × 4 L2).
+    """Measure R2 decay half-life (grid: 10 R2 × 3 L2).
 
-    Config: R1=99, L1=99, R2=X, L2=Y, R3=99, L3=0, R4=99, L4=0, OL=99
-    Instant attack → decay1 to L2 → instant decay2 to 0.
+    Config: R1=99, L1=99, R2=X, L2=Y, R3=0, L3=Y, R4=0, L4=0, OL=99
+    Instant attack → decay1 to L2 → decay2 holds at L2 (R3=0,L3=L2) → very slow release.
 
-    For each R2, we test L2 ∈ {25, 50, 75, 99} to verify half-life
+    For each R2, we test L2 ∈ {25, 50, 75} to verify half-life
     is independent of target level (exponential decay property).
+    Using R3=0,L3=L2 eliminates transition artifact from instant jump to 0.
     """
     r2_vals = [10, 20, 30, 40, 50, 60, 70, 80, 90, 99]
-    l2_vals = [25, 50, 75, 99]
+    l2_vals = [25, 50, 75]
 
     if dry_run:
         print(f"Phase r2: {len(r2_vals)}×{len(l2_vals)}={len(r2_vals)*len(l2_vals)} combos")
@@ -606,8 +607,8 @@ def phase_r2(midi, cap, dry_run=False):
                 send_params(midi, {
                     _P["r1"]: 99, _P["l1"]: 99,
                     _P["r2"]: r2,  _P["l2"]: l2,
-                    _P["r3"]: 99,  _P["l3"]: 0,
-                    _P["r4"]: 99,  _P["l4"]: 0,
+                    _P["r3"]: 0,   _P["l3"]: l2,
+                    _P["r4"]: 0,   _P["l4"]: 0,
                     _P["ol"]: 99,
                 })
                 frames = record(midi, cap, duration=dur)
@@ -635,14 +636,16 @@ def phase_r2(midi, cap, dry_run=False):
 
 
 def phase_r3(midi, cap, dry_run=False):
-    """Measure R3 decay half-life (grid: 10 R3 × 4 L3).
+    """Measure R3 decay half-life (grid: 10 R3 × 3 L3).
 
-    Config: R1=99, L1=99, R2=99, L2=99, R3=X, L3=Y, R4=99, L4=99, OL=99
+    Config: R1=99, L1=99, R2=99, L2=99, R3=X, L3=Y, R4=0, L4=Y, OL=99
     Instant attack → instant through decay1 (L2=L1) → decay2 to L3
-    → instant release to L4=99 (hold).
+    → release holds at L3 (R4=0, L4=L3).
+
+    L3=99 excluded because target=peak makes half-life unmeasurable.
     """
     r3_vals = [10, 20, 30, 40, 50, 60, 70, 80, 90, 99]
-    l3_vals = [25, 50, 75, 99]
+    l3_vals = [25, 50, 75]
 
     if dry_run:
         print(f"Phase r3: {len(r3_vals)}×{len(l3_vals)}={len(r3_vals)*len(l3_vals)} combos")
@@ -817,48 +820,11 @@ def phase_validate(midi, cap, dry_run=False):
 
     # ─── SIM Rendering ───────────────────────────────────────────────
     print("\n  Rendering SIM equivalent...")
-    from vaver.test.sysex_params import DX7Synth
+    from vaver.test.sysex_params import DX7Synth, load_yaml_voice
 
-    # Build voice bytearray: Algorithm 32, OP6 only, same params as HW
-    voice = bytearray(156)
-    voice[134] = 32   # Algorithm
-    voice[135] = 0    # Feedback
-    voice[144] = 24   # Transpose (center = C4)
-    # Pitch EG: neutral (all L=50, R1-R4 from YAML)
-    for i in range(126, 130):
-        voice[i] = 84 if i == 126 else 95  # R1=84, R2-R4=95
-    for i in range(130, 134):
-        voice[i] = 50  # L1-L4=50
-    # LFO: minimal (speed=44, wave=sine, PMD=0, AMD=0, sync=on)
-    voice[137] = 44   # LFO Speed
-    voice[142] = 0    # Wave=Saw (0=sine? check... 0=trian in dexed)
-    voice[143] = 1    # Sync=ON
-    # OP1-5: output level=0 (silent)
-    for base in [0, 21, 42, 63, 84]:
-        voice[base + 16] = 0    # OutLevel=0
-        voice[base + 4] = 0     # L1=0
-        voice[base + 5] = 0
-        voice[base + 6] = 0
-        voice[base + 7] = 0
-        voice[base + 0] = 99    # R1=99
-        voice[base + 1] = 99
-        voice[base + 2] = 99
-        voice[base + 3] = 99
-
-    # OP6: calibrate params
+    voice = load_yaml_voice(os.path.join(os.path.dirname(__file__), "..", "128 SINE.yaml"))
     op6 = 105
-    voice[op6 + 0] = 99    # R1
-    voice[op6 + 1] = 10    # R2
-    voice[op6 + 2] = 27    # R3
-    voice[op6 + 3] = 71    # R4
-    voice[op6 + 4] = 99    # L1
-    voice[op6 + 5] = 88    # L2
-    voice[op6 + 6] = 0     # L3
-    voice[op6 + 7] = 0     # L4
-    voice[op6 + 16] = 99   # OL
-    voice[op6 + 17] = 0    # OscMode=Ratio
-    voice[op6 + 18] = 16   # FreqCoarse=16
-    voice[op6 + 19] = 0    # FreqFine=0 (FM-1: 0=center, 0-99 maps to 0..+1oct)
+    print(f"  Loaded 128 SINE.yaml OP6: R2={voice[op6+1]} R3={voice[op6+2]} L2={voice[op6+5]} L3={voice[op6+6]} FC={voice[op6+18]}")
 
     synth = DX7Synth(voice)
     sim_audio = synth.render(60, 100, duration=4.0, sr=SR,

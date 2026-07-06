@@ -59,7 +59,7 @@ vaver/
 │   ├── envelope_calibration.csv  # Latest R1-R4/L1-L4 measurement data
 │   └── read_calibration.m        # MATLAB reader/plotter
 ├── recordings/                # WAV files (hardware + simulator)
-├── 128 SINE.yaml              # Calibration preset (Algorithm 32, OP6 only)
+├── 128 SINE.yaml              # Calibration preset (Algorithm 32, OP6 only, FreqCoarse=8)
 ├── 001 PIANO 1.yaml           # Baseline preset (Algorithm 19)
 └── tune_v35.py                # Legacy tuning script
 ```
@@ -103,10 +103,10 @@ ratio = (100 + FreqFine) / 100
 |-------|------|------|
 | `levels` | L1=L2=L3=X, R2=R3=R4=0 → 稳态 hold | 统一 LEVEL_TABLE，L1-L4 共用 |
 | `r1` | R1 0-99 关键点, 自适应录音 8-90s | 首次完整测量 R1=0（25.4s） |
-| `r2` | R1=99,L1=99, R2×L2 网格 (10 R2 × 4 L2) | 验证指数衰减+目标独立性 |
-| `r3` | R1=99,L1=99, R2=99,L2=99, R3×L3 网格 | **首次独立测量 R3** |
+| `r2` | R1=99,L1=99, R2×L2 网格 (10 R2 × 3 L2) | **R3=0,L3=L2** 消除 transition artifact |
+| `r3` | R1=99,L1=99, R2=99,L2=99, R3×L3 网格 (10 R3 × 3 L3) | **R4=0,L4=L3**，排除 L3=99 |
 | `r4` | R4 0-99, 实测+128 SINE 验证 | T10/T50 双测量 |
-| `validate` | 128 SINE HW vs SIM 对比 | 闭环验证 |
+| `validate` | 128 SINE HW vs SIM 对比 | 使用实际 `128 SINE.yaml`（FreqCoarse=8） |
 
 #### Level 映射（dB-linear 拟合）
 
@@ -135,21 +135,24 @@ L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板�
 **R2 Decay1**（半衰期 ms, L2=25/50/75 中位数）：
 | R2 | hl | R2 | hl |
 |-----|-----|-----|-----|
-| 10 | 2369 | 50 | 46 |
-| 20 | 1423 | 70 | 10 |
-| 30 | 348 | 90 | 1.1 |
-| 40 | 103 | 99 | 0.4 |
+| 10 | 5377 | 50 | 66 |
+| 20 | 2230 | 70 | 10 |
+| 30 | 693 | 90 | 1.2 |
+| 40 | 235 | 99 | 0.7 |
 
-**R3 Decay2**（半衰期 ms，**首次独立实测**）：
+- **R3=0,L3=L2 配置**：消除旧配置中 instant jump to 0 导致的 transition artifact
+
+**R3 Decay2**（半衰期 ms，独立实测）：
 | R3 | hl | R3 | hl |
 |-----|-----|-----|-----|
-| 10 | 2675 | 50 | 43 |
-| 20 | 1291 | 70 | 10 |
-| 30 | 368 | 90 | 1.9 |
-| 40 | 100 | 99 | 1.3 |
+| 10 | 5538 | 50 | 64 |
+| 20 | 2264 | 70 | 11 |
+| 30 | 678 | 90 | 1.5 |
+| 40 | 235 | 99 | 1.0 |
 
 - **旧推测 "R3 ≈ 0.4×R2" 完全错误**：R3 在低 Rate 时比 R2 稍慢，高速率时相似
 - 衰减是纯指数 → 半衰期与 target level 无关
+- **L3=99 排除**：target=peak 使半衰期无法测量
 - R1=0-32 首次成功测量（自适应 90s 录音）
 
 **R4 Release**（T10, ms）— R4=71 由 128 SINE HW 验证（T10=29ms）：
@@ -163,8 +166,8 @@ L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板�
 
 #### 数据文件
 - `results/eg_calibration/r1.csv` — R1 0-99 高精度 sweep
-- `results/eg_calibration/r2.csv` — R2×L2 网格（40 条）
-- `results/eg_calibration/r3.csv` — R3×L3 网格（40 条，首次）
+- `results/eg_calibration/r2.csv` — R2×L2 网格（30 条，R3=0,L3=L2 配置）
+- `results/eg_calibration/r3.csv` — R3×L3 网格（30 条，首次独立测量，R4=0,L4=L3）
 - `results/eg_calibration/r4.csv` — R4 0-99 T10/T50
 - `results/eg_calibration/levels.csv` — 统一 Level 振幅
 - `results/eg_calibration/outlevel.csv` — OutLevel 振幅
@@ -176,7 +179,7 @@ L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板�
 `src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器。
 
 `_Env` class 模型：
-- **Attack**：R1=99 用 HW attack lookup table (R1_99_ATTACK_CURVE)，其他用 delayed-exponential
+- **Attack**：delayed-exponential（R1=99 用 fast tau=0.4ms, delay=3.3ms），**不包含** HW attack overshoot lookup table
 - **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
 - **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
 - **Release**（note_off 触发）：指数衰减，半衰期 = T10 / 3.3219（R4_TIME_TABLE 存 T10）
@@ -184,9 +187,11 @@ L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板�
 - **频率**：FreqCoarse 直接整数倍率，FreqFine 线性 `(100+fine)/100`
 
 已知问题：
-- Attack overshoot settling：HW 在 attack 后有快速回落（~20ms 内从 peak 到 80%），SIM 无此行为
-- R1=90/99 的 0.6ms 读数为 0.5ms RMS 窗限的真实测量下限
-- Rate Scaling 未实现（128 SINE 的 RateScale=0 不影响）
+- Attack overshoot settling：HW 在 R1=99 attack 后有 ~20ms 快速回落（peak→~80%），SIM 用 delayed-exponential 无此行为
+- R2 在低速（≤30）时半衰期随 L2 变化 ±30%，可能受 measurement artifact 影响
+- Attack shape 模型：delayed-exponential（R²<0.85），HW 数据显示 stretched exponential 更合适（R²>0.99）
+- L=0 特殊行为：target level=0 时 FM-1 强制快速衰减（即使 Rate 很低），SIM 未实现
+- R4≥60 高速释放时 T10 测量受 5ms search-start skip 影响，可能偏低
 
 #### 校准—模拟器闭环
 

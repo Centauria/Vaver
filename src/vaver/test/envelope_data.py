@@ -91,51 +91,52 @@ L3_TABLE = LEVEL_TABLE
 L4_TABLE = LEVEL_TABLE
 
 # -- R2 Decay1 half-life (ms) --
-# Median across L2 values. Fitted: t = 5285.09 * exp(-0.07700 * R) + 0.00
+# Median across L2 values. Fitted: t = 13988.20 * exp(-0.09505 * R) + 0.00
 R2_TIME_TABLE = [
-    (10, 2368.85),
-    (20, 1422.50),
-    (30, 347.55),
-    (40, 102.90),
-    (50, 46.40),
-    (60, 23.60),
-    (70, 10.35),
-    (80, 2.80),
-    (90, 1.05),
-    (99, 0.40),
+    (10, 5376.60),
+    (20, 2229.50),
+    (30, 692.80),
+    (40, 235.20),
+    (50, 65.80),
+    (60, 25.40),
+    (70, 10.20),
+    (80, 3.40),
+    (90, 1.20),
+    (99, 0.70),
 ]
 
 # -- R3 Decay2 half-life (ms) --
-# Median across L3 values. Fitted: t = 6483.53 * exp(-0.08713 * R) + 0.00
+# Median across L3 values. Fitted: t = 14628.09 * exp(-0.09657 * R) + 0.00
 R3_TIME_TABLE = [
-    (10, 2674.95),
-    (20, 1290.55),
-    (30, 367.60),
-    (40, 100.30),
-    (50, 42.65),
-    (60, 22.70),
-    (70, 9.70),
-    (80, 3.15),
-    (90, 1.85),
-    (99, 1.30),
+    (10, 5538.30),
+    (20, 2263.80),
+    (30, 678.40),
+    (40, 234.60),
+    (50, 64.40),
+    (60, 25.60),
+    (70, 10.60),
+    (80, 3.40),
+    (90, 1.50),
+    (99, 1.00),
 ]
 
 # -- R4 Release time (T10, ms) --
-# R4=50 measured, R4=71 from 128 SINE HW validation (T10=29ms),
-# interpolated exponentially with asymptote @ 3ms
+# R4=0 from old calibration (T10 not measurable in 60s window).
+# R4=5-55 from new measurement. R4>=60 from old calibration (new measurement
+# unreliable due to 5ms search-start skip for fast releases).
 R4_TIME_TABLE = [
     (0, 50445.0),
-    (5, 34047.0),
-    (10, 19809.0),
-    (15, 13024.0),
-    (20, 7661.0),
-    (25, 4023.0),
-    (30, 2396.0),
-    (35, 1371.0),
+    (5, 34046.9),
+    (10, 19808.5),
+    (15, 13023.6),
+    (20, 7661.1),
+    (25, 4023.3),
+    (30, 2396.1),
+    (35, 1371.1),
     (40, 825.7),
     (45, 462.2),
-    (50, 212.0),
-    (55, 130.2),
+    (50, 211.7),
+    (55, 96.0),
     (60, 80.5),
     (65, 50.2),
     (70, 31.7),
@@ -178,13 +179,4 @@ def get_r1_attack_samples(r1: int) -> int:
     return max(1, int(interpolate_table(r1, R1_ATTACK_TABLE) * 44100 / 1000))
 
 RELEASE_L0_AMP = 0.000008
-
-# HW attack curve for R1=99 (normalized 0-1 at 1ms intervals from onset)
-R1_99_ATTACK_CURVE = [
-    0.0005, 0.0006, 0.0007, 0.0015, 0.0036,
-    0.76, 0.93, 0.91, 0.98, 0.94,
-    0.98, 0.94, 0.91, 0.94, 0.87,
-    0.88, 0.90, 0.83, 0.85, 0.86, 0.83,
-]
-
 

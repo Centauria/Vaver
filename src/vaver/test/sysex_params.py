@@ -22,7 +22,6 @@ from vaver.test.envelope_data import (
     interpolate_table,
     R1_ATTACK_TABLE, R2_TIME_TABLE, R3_TIME_TABLE, R4_TIME_TABLE,
     RELEASE_L0_AMP,
-    R1_99_ATTACK_CURVE,
 )
 
 import click
@@ -1062,8 +1061,7 @@ class _Env:
 
         if newix == 0:
             # Attack
-            if rate_raw == 99 and R1_99_ATTACK_CURVE:
-                # HW attack: ~3.5ms delay, peak at ~8ms
+            if rate_raw == 99:
                 self.attack_tau_ms = 0.4
                 self.attack_delay_ms = 3.3
                 self.attack_samples = 0
@@ -1101,7 +1099,7 @@ class _Env:
             return self.level
         if self.rising:
             if self.ix == 0:
-                # Attack: delayed exponential (or step for R1=99 with delay=4.5ms, tau=0.2ms)
+                # Attack: delayed exponential (R1=99 uses fast tau)
                 self.attack_samples += 1
                 t_ms = self.attack_samples / self.sr * 1000.0
                 if t_ms <= self.attack_delay_ms:
