@@ -108,6 +108,16 @@ class AudioCapture:
             self._stream = None
         return self.get_frames()
 
+    def flush(self) -> None:
+        """Clear captured frames without closing the stream.
+
+        Use this between recordings to discard stale data while keeping
+        the audio stream open — avoids driver-level buffer residual issues.
+        """
+        with self._lock:
+            self._frames.clear()
+        self._start_time = time.time()
+
     def save(self, path: Optional[str] = None, frames: Optional[np.ndarray] = None) -> str:
         if path is None:
             path = self.output_path or "output.wav"

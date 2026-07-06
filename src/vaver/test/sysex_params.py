@@ -1003,6 +1003,8 @@ class _Env:
         self.attack_samples = 0
         self.attack_tau_ms = 0.0
         self.attack_delay_ms = 0.0
+        self.attack_ramp_ms = 0.0  # for linear/power-law ramp mode
+        self.attack_exponent = 1.0  # power-law exponent
         self.use_attack_table = False
         self.attack_curve = None
 
@@ -1061,21 +1063,47 @@ class _Env:
 
         if newix == 0:
             # Attack
-            if rate_raw == 99:
-                self.attack_tau_ms = 0.4
-                self.attack_delay_ms = 3.3
+            if rate_raw == 0:
+                # R1=0: instant jump to target, then very fast decay to 0
+                # FM-1 HW shows a ~5ms pulse then silence
+                self.level = self.target
+                self.target = 0.0
+                self.ix = 1  # jump to decay phase
+                # Very fast decay (~2ms half-life for near-instant drop)
+                half_life_samples = max(1, int(2.0 * self.sr / 1000))
+                self.decay_factor = 0.5 ** (1.0 / half_life_samples)
+                self.rising = False
+                return
+            elif rate_raw >= 99:
+                # R1=99: fast linear ramp (HW: ~2ms from onset to peak)
+                self.attack_tau_ms = -1.0  # sentinel for linear ramp mode
+                self.attack_delay_ms = 0.0
+                self.attack_ramp_ms = 2.0
                 self.attack_samples = 0
                 self.inc = 0.0
                 self.decay_factor = 0.99
             else:
-                # Delayed exponential for other R1 values
                 rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-                tau_ms = rise_10_90_ms / 2.198
-                self.attack_tau_ms = max(tau_ms, 0.01)
-                self.attack_delay_ms = max(self.attack_tau_ms * 0.85, 0.0)
-                self.attack_samples = 0
-                self.inc = 0.0
-                self.decay_factor = 0.99
+                if rise_10_90_ms < 50:
+                    # Fast attack (R1>=55): exponential rise
+                    tau_ms = rise_10_90_ms / 2.198
+                    self.attack_tau_ms = max(tau_ms, 0.01)
+                    self.attack_delay_ms = 0.0
+                    self.attack_samples = 0
+                    self.inc = 0.0
+                    self.decay_factor = 0.99
+                else:
+                    # Slow attack (R1<55): Gompertz curve
+                    delay_ms = rise_10_90_ms * 0.15
+                    b = max(5.0, 3000.0 / max(rise_10_90_ms, 1.0))
+                    c = 1.0 / max(rise_10_90_ms, 1.0)
+                    self.attack_tau_ms = -4.0
+                    self.attack_delay_ms = delay_ms
+                    self.attack_ramp_ms = b
+                    self.attack_exponent = c
+                    self.attack_samples = 0
+                    self.inc = 0.0
+                    self.decay_factor = 0.99
         else:
             self.inc = 0.0
             # Decay/Release: exponential with half-life from calibration
@@ -1099,17 +1127,63 @@ class _Env:
             return self.level
         if self.rising:
             if self.ix == 0:
-                # Attack: delayed exponential (R1=99 uses fast tau)
+                # Attack phase
                 self.attack_samples += 1
                 t_ms = self.attack_samples / self.sr * 1000.0
-                if t_ms <= self.attack_delay_ms:
-                    self.level = 0.0
-                else:
-                    self.level = self.target * (1.0 - math.exp(
-                        -(t_ms - self.attack_delay_ms) / max(self.attack_tau_ms, 0.01)))
-                    if self.level >= self.target * 0.999:
+                if self.attack_tau_ms == -1.0:
+                    # Linear ramp mode (R1=99)
+                    ramp_ms = max(self.attack_ramp_ms, 0.01)
+                    if t_ms < ramp_ms:
+                        self.level = self.target * (t_ms / ramp_ms)
+                    else:
                         self.level = self.target
                         self._advance(self.ix + 1)
+                elif self.attack_tau_ms == -2.0:
+                    # Power-law ramp mode
+                    delay = self.attack_delay_ms
+                    ramp = max(self.attack_ramp_ms, 0.01)
+                    if t_ms <= delay:
+                        self.level = 0.0
+                    else:
+                        progress = min(1.0, (t_ms - delay) / ramp)
+                        self.level = self.target * (progress ** self.attack_exponent)
+                        if progress >= 1.0:
+                            self.level = self.target
+                            self._advance(self.ix + 1)
+                elif self.attack_tau_ms == -3.0:
+                    # Sigmoid attack mode
+                    midpoint = self.attack_ramp_ms  # midpoint time
+                    slope = self.attack_exponent     # transition width
+                    if t_ms <= self.attack_delay_ms:
+                        self.level = 0.0
+                    else:
+                        x = (t_ms - midpoint) / max(slope, 0.01)
+                        self.level = self.target / (1.0 + math.exp(-x))
+                        if self.level >= self.target * 0.999:
+                            self.level = self.target
+                            self._advance(self.ix + 1)
+                elif self.attack_tau_ms == -4.0:
+                    # Gompertz attack mode: y = exp(-b * exp(-c*(t-delay)))
+                    b = self.attack_ramp_ms
+                    c = self.attack_exponent
+                    if t_ms <= self.attack_delay_ms:
+                        self.level = 0.0
+                    else:
+                        dt = t_ms - self.attack_delay_ms
+                        self.level = self.target * math.exp(-b * math.exp(-c * dt))
+                        if self.level >= self.target * 0.999:
+                            self.level = self.target
+                            self._advance(self.ix + 1)
+                else:
+                    # Delayed exponential mode (legacy)
+                    if t_ms <= self.attack_delay_ms:
+                        self.level = 0.0
+                    else:
+                        self.level = self.target * (1.0 - math.exp(
+                            -(t_ms - self.attack_delay_ms) / max(self.attack_tau_ms, 0.01)))
+                        if self.level >= self.target * 0.999:
+                            self.level = self.target
+                            self._advance(self.ix + 1)
             else:
                 # Rising decay
                 self.level *= self.decay_factor

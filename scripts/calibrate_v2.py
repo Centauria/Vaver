@@ -1105,7 +1105,7 @@ def phase_update(dry_run=False):
 
     # ── Unified Level table ──
     if "levels" in data:
-        l_pts = [(int(r["level"]), float(r["rms"])) for r in data["levels"]]
+        l_pts = [(int(r["level"]), float(r["peak"])) for r in data["levels"]]
         l_pts.sort(key=lambda x: x[0])
 
         # Apply noise floor cap: for low levels where measured RMS is near noise,
