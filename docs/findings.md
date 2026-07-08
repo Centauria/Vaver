@@ -190,12 +190,41 @@ fs_internal = 44100 × 1600/1323 = 53333.33 Hz（精确值，无不确定度）
 - `scripts/measure_sideband_interval.py`：边带间隔测量，确认 q=1323
 - `scripts/test_freq_compare.py`：高低频率对比录音
 - `docs/am_modulation_investigation.md`：外部 AI 咨询提示词
+- `scripts/am_experiments.py`：AM 综合实验（A/B/C/D）
+
+#### AM 实验 B/C/D 结论（2026-07-08）
+
+**实验 B：输出电平依赖**（@8kHz，OL=20/50/99，各3次）
+- OL=20：AM 14.3% — **量化噪声 artifact**，信号仅 ~2 LSB（int16），Hilbert 失效
+- OL=50：AM 5.43% ± 0.02%，~20.8Hz
+- OL=99：AM 5.35% ± 0.03%，~21.2Hz
+- **结论：AM 深度与输出电平无关**（信号足够大时）
+
+**实验 C：OP 依赖**（Algorithm 32，OP1-6 分别发声 @8kHz，各3次）
+| OP | AM% | AM_freq |
+|----|-----|---------|
+| OP1 | 5.35% | 21.5Hz |
+| OP2 | 5.34% | 21.3Hz |
+| OP3 | 5.29% | 21.3Hz |
+| OP4 | 5.32% | 20.7Hz |
+| OP5 | 5.36% | 20.7Hz |
+| OP6 | 5.86% | 19.6Hz |
+- **结论：AM 是系统级现象，与哪个 OP 发声无关**
+
+**实验 D：时间稳定性**（@8kHz，30s 连续录音，1s 窗口分析）
+- AM 深度：5.33% ± 0.20%（变异系数 3.7%）
+- AM 频率：~20-22Hz，稳定
+- 包络均值：0.0824，几乎不变
+- **结论：AM 是稳态现象，不随时间变化**
+
+**综合结论：AM 是 FM-1 内部 53333Hz 采样率与输出 44100Hz 之间的采样相位漂移导致的固有现象，与 OP、输出电平、时间均无关。**
 
 ### OP 编号映射
 - **FM-1 的 OP 顺序与 DX7 标准相反**
 - DX7 param 0–20 (OP6) → FM-1 屏幕显示 OP1
 - DX7 param 105–125 (OP1) → FM-1 屏幕显示 OP6
 - 规律：FM-1 OP(N) = DX7 param for OP(7-N)
+- OP base 间距为 **21**（与 DX7 一致），但内部 param 布局不同
 
 ## 已排除
 
@@ -258,13 +287,13 @@ fs_internal = 44100 × 1600/1323 = 53333.33 Hz（精确值，无不确定度）
 | 155 | OP_ON_OFF | 0–63 | 录音已存 |
 
 ### EG 参数（每个 OP 8 个：R1–R4, L1–L4）
-- OP6（DX7 param 0–7，屏幕 OP1）
-- OP5（DX7 param 21–28，屏幕 OP2）
-- OP4（DX7 param 42–49，屏幕 OP3）
-- OP3（DX7 param 63–70，屏幕 OP4）
-- OP2（DX7 param 84–91，屏幕 OP5）
-- OP1（DX7 param 105–112，屏幕 OP6，载波）
-- Pitch EG（DX7 param 126–133）
+- 屏幕 OP1（param 0–7）
+- 屏幕 OP2（param 21–28）
+- 屏幕 OP3（param 42–49）
+- 屏幕 OP4（param 63–70）
+- 屏幕 OP5（param 84–91）
+- 屏幕 OP6（param 105–112，载波）
+- Pitch EG（param 126–133）
 
 ### OP 非 EG 参数
 - Output Level: param 8,29,50,71,92,113
@@ -273,13 +302,54 @@ fs_internal = 44100 × 1600/1323 = 53333.33 Hz（精确值，无不确定度）
 
 ### 已确认参数（屏幕显示验证）
 
+#### FM-1 每 OP 参数布局（2026-07-08 逐参数探测确认）
+
+**FM-1 的 param 布局与 DX7 标准不同。** 每 OP 21 个参数（offset 0-20），OP base 间距 21。
+
+| offset | 参数名 | 范围 | 备注 |
+|--------|--------|------|------|
+| 0 | EG R1 | 0-99 | |
+| 1 | EG R2 | 0-99 | |
+| 2 | EG R3 | 0-99 | |
+| 3 | EG R4 | 0-99 | |
+| 4 | EG L1 | 0-99 | |
+| 5 | EG L2 | 0-99 | |
+| 6 | EG L3 | 0-99 | |
+| 7 | EG L4 | 0-99 | |
+| 8 | BreakPoint | 0-87 | A-1(0) 到 C7(87)，value=MIDI_note-9 |
+| 9 | L Depth | 0-99 | |
+| 10 | R Depth | 0-99 | |
+| 11 | L Curve | 0-3 | -LN/-EX/+LN/+EX |
+| 12 | R Curve | 0-3 | -LN/-EX/+LN/+EX |
+| 13 | RateScale | 0-7 | |
+| 14 | A ModSens | 0-3 | |
+| 15 | KeyVelocity | 0-7 | |
+| 16 | Out Level | 0-99 | |
+| 17 | ??? | — | **发送此 param 导致 FM-1 重启** |
+| 18 | FreqCoarse | 0-31 | |
+| 19 | FreqFine | 0-99 | |
+| 20 | Detune | 0-14 | -7 到 +7，7=中心(0) |
+
+OP base（FM-1 屏幕编号 → DX7 param base）：
+- OP1 = 0, OP2 = 21, OP3 = 42, OP4 = 63, OP5 = 84, OP6 = 105
+
+**与 DX7 的关键差异：**
+- DX7 offset 8 = Output Level → FM-1 offset 8 = BreakPoint
+- DX7 offset 9/10 = L/R Curve → FM-1 offset 9/10 = L/R Depth
+- DX7 offset 11/12 = L Key Rate Scaling / Rate Scaling → FM-1 offset 11/12 = L/R Curve
+- DX7 offset 13 = Detune → FM-1 offset 13 = RateScale
+- FM-1 offset 17 无已知 DX7 对应，发送会导致硬件重启
+- FM-1 offset 20 = Detune（DX7 中无对应，DX7 Detune 在 offset 13）
+
+**旧代码 bug 根因：** 旧 `_P` dict 使用 DX7 offset（如 `"ol": 16` 对应 OP6 的 param 105+16=121），碰巧 `_OP6=105` 正确，但 `_OP1=20` 等 OP base 间距错误（17 而非 21），导致给 OP1 发 R1=99 时实际写入了 OP1 Detune（param 20）。
+
 #### L Curve / R Curve（音阶曲线类型）
 - 屏幕显示缩写：**LN** = Linear（线性），**EX** = Exponential（指数）
 - 四个选项：`-LN`(0), `-EX`(1), `+LN`(2), `+EX`(3)
 - 所有 6 个 OP 均已验证，屏幕响应正确
-- SysEx param 映射（与 DX7 标准一致）：
-  - 屏幕 OP1/2/3/4/5/6 → DX7 param 11/32/53/74/95/116 (L Curve)
-  - 屏幕 OP1/2/3/4/5/6 → DX7 param 12/33/54/75/96/117 (R Curve)
+- SysEx param 映射（FM-1 实际布局）：
+  - 屏幕 OP1/2/3/4/5/6 → param 11/32/53/74/95/116 (L Curve)
+  - 屏幕 OP1/2/3/4/5/6 → param 12/33/54/75/96/117 (R Curve)
 
 ## 待办
 
