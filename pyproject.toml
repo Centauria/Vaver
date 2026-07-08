@@ -32,3 +32,8 @@ testpaths = ["tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I"]
 ignore = ["E501"]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.3.0",
+]
