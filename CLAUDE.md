@@ -72,7 +72,23 @@ vaver/
 - **可靠写入方式**：`send_pc(127)` + `send_dx7_param(n, v)`，每个 param 间隔 300ms+
 - **OP 编号反转**：FM-1 屏幕 OP(N) = DX7 param for OP(7-N)
 
-### 2. 频率参数模型（2026-07-06 实验验证）
+### 2. 内部采样率（2026-07-08 确认）
+
+**FM-1 内部以 53333.33 Hz 运行 Dexed 引擎**（不是 DX7 原生的 49096 Hz），已通过两种独立方法确认：
+
+- **AM 深度拟合**：50 频点（500-10kHz），fs = 53355 ± 177 Hz，R²=0.995 → p=1600
+- **边带间隔测量**：5 频点 ×3 试验，间距 33.3142 ± 0.0106 Hz → q=1323
+- **精确值**：fs = 44100 × 1600/1323 = **53333.33 Hz**（整数比，无不确定度）
+- **时钟方案**：5.12 MHz / 96 = 53333 Hz
+- **AM 噪声来源**：
+  - SRC 相关：低频时很小（0.17%@1kHz），高频时增大
+  - 引擎/DAC 固有：8 kHz 时约5.3%，与输出采样率无关
+- **最佳输出配置**：44100 Hz（原生率，低频 AM 最低）
+
+**代码**：`src/vaver/test/sysex_params.py:_osc_freq_hz()`
+**实验脚本**：`scripts/measure_fs.py`、`scripts/measure_sideband_interval.py`、`scripts/test_audio_samplerates.py`
+
+### 3. 频率参数模型（2026-07-06 实验验证）
 
 **FM-1 和 DX7 的频率参数解释完全不同。**
 
@@ -92,7 +108,7 @@ ratio = (100 + FreqFine) / 100
 **实验脚本**：`scripts/exp_freqfine.py`
 **数据文件**：`results/eg_calibration/fine_exp_*.wav`
 
-### 3. Envelope 校准（2026-07-06 重新校准 V2）
+### 4. Envelope 校准（2026-07-06 重新校准 V2）
 
 **校准脚本**：`scripts/calibrate_v2.py`（完全重写，替代旧的 `calibrate_eg.py`）
 
