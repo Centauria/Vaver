@@ -1,25 +1,25 @@
 OP1:
   Rate 1: 99
-  Rate 2: 57
-  Rate 3: 36
+  Rate 2: 10
+  Rate 3: 27
   Rate 4: 71
   Level 1: 99
-  Level 2: 36
-  Level 3: 50
+  Level 2: 88
+  Level 3: 0
   Level 4: 0
-  Detune: -5
-  FreqCoarse: 5
+  Detune: 0
+  FreqCoarse: 8
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
-  KeyVelocity: 3
+  KeyVelocity: 0
   Out Level: 0
   L Depth: 0
-  R Depth: 9
-  BreakPoint: C1
+  R Depth: 0
+  BreakPoint: A-1
   L Curve: +EX
-  R Curve: -EX
-  RateScale: 5
+  R Curve: +EX
+  RateScale: 0
 OP2:
   Rate 1: 99
   Rate 2: 10
@@ -29,8 +29,8 @@ OP2:
   Level 2: 88
   Level 3: 0
   Level 4: 0
-  Detune: 2
-  FreqCoarse: 2
+  Detune: 0
+  FreqCoarse: 8
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
@@ -38,7 +38,7 @@ OP2:
   Out Level: 0
   L Depth: 0
   R Depth: 0
-  BreakPoint: C2
+  BreakPoint: A-1
   L Curve: +EX
   R Curve: +EX
   RateScale: 0
@@ -51,8 +51,8 @@ OP3:
   Level 2: 88
   Level 3: 0
   Level 4: 0
-  Detune: 4
-  FreqCoarse: 1
+  Detune: 0
+  FreqCoarse: 8
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
@@ -60,7 +60,7 @@ OP3:
   Out Level: 0
   L Depth: 0
   R Depth: 0
-  BreakPoint: C2
+  BreakPoint: A-1
   L Curve: +EX
   R Curve: +EX
   RateScale: 0
@@ -73,8 +73,8 @@ OP4:
   Level 2: 88
   Level 3: 0
   Level 4: 0
-  Detune: -7
-  FreqCoarse: 1
+  Detune: 0
+  FreqCoarse: 8
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
@@ -82,32 +82,32 @@ OP4:
   Out Level: 0
   L Depth: 0
   R Depth: 0
-  BreakPoint: C2
+  BreakPoint: A-1
   L Curve: +EX
   R Curve: +EX
   RateScale: 0
 OP5:
-  Rate 1: 98
-  Rate 2: 34
-  Rate 3: 11
+  Rate 1: 99
+  Rate 2: 10
+  Rate 3: 27
   Rate 4: 71
-  Level 1: 94
-  Level 2: 53
-  Level 3: 80
+  Level 1: 99
+  Level 2: 88
+  Level 3: 0
   Level 4: 0
-  Detune: -7
-  FreqCoarse: 1
+  Detune: 0
+  FreqCoarse: 8
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
   KeyVelocity: 0
   Out Level: 0
   L Depth: 0
-  R Depth: 45
-  BreakPoint: C1
+  R Depth: 0
+  BreakPoint: A-1
   L Curve: +EX
-  R Curve: -EX
-  RateScale: 6
+  R Curve: +EX
+  RateScale: 0
 OP6:
   Rate 1: 99
   Rate 2: 10
