@@ -14,20 +14,12 @@ from scipy.signal import hilbert
 from vaver.test.sysex_params import DX7Synth, load_yaml_voice
 
 SR = 44100
-GT_PATH = "results/eg_calibration/gt_template_8khz_100hz.npy"
+GT_PATH = "results/eg_calibration/gt_template_8khz.npy"  # full-rate 44100 Hz
 OUTPUT_DIR = "results/eg_calibration"
 
 
 def load_gain_template():
     return np.load(GT_PATH)
-
-
-def interpolate_gain(gain_100hz, duration_s, sr=SR):
-    n_100hz = len(gain_100hz)
-    t_100hz = np.arange(n_100hz) / 100.0
-    n_out = int(duration_s * sr)
-    t_out = np.arange(n_out) / sr
-    return np.interp(t_out, t_100hz, gain_100hz)
 
 
 def make_flat_envelope_voice(base_voice, op_base, fc, ff):
@@ -48,19 +40,19 @@ def make_flat_envelope_voice(base_voice, op_base, fc, ff):
     return v
 
 
-def apply_fm1_artifacts(audio, gain_100hz, carrier_freq_hz, sr=SR):
+def apply_fm1_artifacts(audio, gain_template_fullrate, carrier_freq_hz, sr=SR):
+    """Apply FM-1 gain modulation to clean audio using full-rate g(t).
+
+    audio: clean rendered PCM (1D float64)
+    gain_template_fullrate: g(t) at 44100 Hz (from gt_template_8khz.npy)
+    carrier_freq_hz: dominant carrier frequency for AM depth scaling
+    """
     n = len(audio)
-    dur = n / sr
+    g = gain_template_fullrate[:n]  # trim to match audio length
 
-    gain = interpolate_gain(gain_100hz, dur, sr)
     scale = (carrier_freq_hz / 8000.0) ** 2.347
-    am_mod = 1.0 + (gain - 1.0) * scale
-    audio = audio * am_mod
-
-    # g(t) already captures all AM components (block processing + LUT quantization
-    # + all other sources). No separate LUT/FM layers needed.
-
-    return audio
+    am_mod = 1.0 + (g - 1.0) * scale
+    return audio * am_mod
 
 
 def measure_am(audio, sr=SR):
