@@ -345,11 +345,13 @@ MATLAB 脚本：`results/eg_calibration/am_freq_sweep.m`
 |---------|------|------|------|
 | 135 | FEEDBACK | 0–7 | 录音已存 |
 | 136 | OSC_KEY_SYNC | 0–1 | 录音已存 |
-| 137 | LFO_SPEED | 0–127 | 录音已存 |
-| 138 | LFO_DELAY | 0–127 | 录音已存 |
-| 140 | LFO_AM_DEPTH | 0–127 | 录音已存 |
+| 137 | LFO_SPEED | 0–99 | 已确认（屏幕 SPEED=80） |
+| 138 | LFO_DELAY | 0–99 | 录音已存 |
+| 139 | LFO_PM_DEPTH | 0–99 | 已确认（屏幕 PMD=50） |
+| 140 | LFO_AM_DEPTH | 0–99 | 已确认（屏幕 AMD=50） |
 | 141 | LFO_PM_SENS | 0–7 | 录音已存 |
 | 142 | LFO_WAVE | 0–5 | 录音已存 |
+| 143 | LFO_SYNC | 0–1 | 录音已存 |
 | 155 | OP_ON_OFF | 0–63 | 录音已存 |
 
 ### EG 参数（每个 OP 8 个：R1–R4, L1–L4）
