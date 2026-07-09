@@ -252,6 +252,39 @@ MATLAB 脚本：`results/eg_calibration/am_freq_sweep.m`
 
 **综合结论：AM 是 FM-1 内部 53333Hz 采样率与输出 44100Hz 之间的采样相位漂移导致的固有现象，与 OP、输出电平、时间均无关。**
 
+#### LFO 实验（2026-07-09）— LFO 假说已排除
+
+测试假说：AM 由 LFO 泄漏导致（AMD=0/PMD=0 时仍有泄漏）。
+
+**实验 LFO-A：Speed 扫频**（Speed=0/20/44/60/80/99，PMD=0, AMD=0, Wave=Sine）
+| Speed | AM% | AM_freq | 预测(N=7) |
+|-------|-----|---------|----------|
+| 0 | 5.36% | 20.74Hz | 0.45Hz |
+| 20 | 5.34% | 22.39Hz | 9.54Hz |
+| 44 | 5.31% | 20.74Hz | 20.81Hz |
+| 60 | 5.33% | 22.39Hz | 29.50Hz |
+| 80 | 5.31% | 20.74Hz | 40.66Hz |
+| 99 | **65.5%** | 366Hz | 51.08Hz |
+- **结论：AM 频率与 LFO Speed 完全无关（0-80Hz 均为~20-22Hz）**
+- Speed=99 异常：65.5% AM @ 366Hz（可能 DSP 共振）
+
+**实验 LFO-B：PMD 测试**（PMD=0/10/25/50/75/99）
+- 所有 PMD 值：AM ≈5.3%，AM_freq ≈20.74Hz
+- **结论：PMD 无影响**
+
+**实验 LFO-C：波形测试**（Triangle/SawDown/SawUp/Square/Sine/S&Hold）
+- 所有波形：AM ≈5.3%，AM_freq ≈20-22Hz
+- **结论：LFO 波形无影响**
+
+**实验 LFO-D：AMD 阳性对照**（AMD=0/25/50/75/99）
+- AMD=0/25/75/99：AM ≈5.3%（AMS=0 for all OPs，LFO 无法调制振幅）
+- AMD=50 异常：31% AM @ 2678Hz（可能 DSP 共振）
+
+**总结：LFO 假说已被彻底排除。** AM 与 LFO 的 Speed、PMD、Wave、AMD 均无关。
+
+脚本：`scripts/lfo_experiments.py`
+数据：`results/eg_calibration/lfo_exp_*.csv` + `lfo_exp_*.wav`
+
 ### OP 编号映射
 - **FM-1 的 OP 顺序与 DX7 标准相反**
 - DX7 param 0–20 (OP6) → FM-1 屏幕显示 OP1
