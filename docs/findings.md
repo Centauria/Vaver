@@ -264,14 +264,48 @@ fs_internal = 44100 × 1600/1323 = 53333.33 Hz
 3. **±1.65 Hz 的强信号侧带不是 AM 而是 FM**，来自 USB 音频时钟同步的 DPLL 残余
 4. **AM-vs-f 的 f^2.35 幂律是块处理不连续的量级随数字频率增长的体现**
 
+#### 证实与未证实（2026-07-09 最终状态）
+
+**已确凿证实：**
+
+| 结论 | 证据 | 脚本 |
+|------|------|------|
+| AM 是**纯线性增益调制**，无非线性成分 | envelope transfer test：真实 g(t) 套到纯正弦 → 包络谱 corr=**1.0000**；移除 FM 后 corr 仍=1.0 | `scripts/sim_am_model.py` |
+| **53333 Hz 内部采样率 = 误判** | 5 模型重拟合：纯幂律 R²=**0.9992** vs SRC R²=0.986；SRC 自由 fs→70000(∞)，`(1-cos(πf/fs))/2` 函数形式被数据拒绝 | `scripts/analyze_am_root_cause.py` |
+| **±1.65 Hz 是 FM（频率调制）**，不是 AM | 信号谱侧带 8-10% 载波，包络谱几乎不可见（仅 FM 有此特征）；源自 USB UAC1 同步 DPLL 残余（44.1 样本/帧需锁相环，loop BW ~1-2 Hz） | `scripts/analyze_am_sidebands.py` |
+| **±7.81 Hz = sine LUT quantization** | Dexed 源码 `EngineMkI.cpp:57` `SINLOG_TABLESIZE=1024`；`8000/1024=7.8125 Hz` 匹配实测 | webfetch Dexed repo |
+| **FM-1 是 44100-only USB 设备** | WASAPI/KS 原生接口仅接受 44100；88200+ 录音 22050Hz 以上零能量 | sounddevice 查询 |
+| AM 深度律 `AM ∝ f^2.35` | 298 频点拟合 R²=0.9992 | `scripts/analyze_am_root_cause.py` |
+| **"5/6 样本 ±0.003472 跳变"是测量假象** | 纯合成虚拟正弦完美复现 | `scripts/am_jump_analysis.py` 内置 |
+| 15-30 Hz 带通 g(t) 捕获 **95%** AM 结构 | BP envelope transfer corr=0.946 | `scripts/sim_am_model.py` |
+| **g(t) 是 universal 的（与载波频率无关）** | 四频率（500/2k/8k/15kHz）g(t) 频谱：平滑后 corr=**0.96-0.97**；峰值位置完全一致（20.69/20.73/22.38 Hz）；AM 幅值严格按 f^2.35 缩放（15kHz 实测 23.46% vs 预测 23.35%） | `scripts/extract_gt_multifreq.py` |
+
+**尚未证实：**
+
+| 未解决问题 | 说明 |
+|-----------|------|
+| **无法从第一性原理合成 g(t)** | 1-sample glitch 模型失败（corr=−0.05）；物理块步跃模型待构建 |
+| **g(t) 的精确时域形状** | 已知谱形状（universal），未知块边界位置和 glitch 波形 — 待反向工程 |
+| **二阶效应：高频时频谱微微展宽** | 15kHz vs 8kHz 的 band energy 比率从 15-19Hz 的 3.1× 递增到 25-32Hz 的 4.6×（平均 4.4× = f^2.35 预测），说明频谱略有展宽 |
+
+**g(t) 模板文件：**
+- `results/eg_calibration/gt_template_8khz.npy` — 完整 26s × 44100 Hz 增益函数
+- `results/eg_calibration/gt_template_8khz_100hz.npy` — 降采样 100 Hz 版本（轻量）
+
+**使用方法**：对任意载波频率 `f_c` 的干净音频 `audio`：
+```python
+gain = np.load('results/eg_calibration/gt_template_8khz.npy')
+scale = (f_c / 8000) ** 2.347
+audio_with_artifact = audio * (1.0 + (gain - 1.0) * scale)
+```
+
 #### 判别实验脚本
 - `scripts/analyze_am_root_cause.py` — 实验 2（5 种模型重拟合）+ 实验 4（block glitch 检测）+ 实验 5（侧带幅度）
 - `scripts/analyze_am_autocorr_deep.py` — 深挖：全自相关 + AM triplet 分析 + spectrogram
-- `scripts/analyze_am_sidebands.py` — 信号谱侧带直接搜索（关键判别实验）
-3. 33.33Hz = 44100/1323 = 30ms USB 缓冲区 — 不需 53333Hz ✓
-4. FM-1 是 44100-only 设备，做 53333→44100 SRC 反设计 ✓
+- `scripts/analyze_am_sidebands.py` — 信号谱侧带直接搜索（确定 ±1.65Hz 是 FM 的关键实验）
+- `scripts/sim_am_model.py` — Envelope transfer 测试 + block glitch 仿真
 
-#### 原根因分析（已部分推翻，保留作对照）
+#### 原根因分析（已推翻，保留作对照）
 
 - ~~确认事实~~：FM-1 内部以 53333.33 Hz 运行 Dexed 引擎，USB 输出时用线性插值降采样到 44100 Hz
 - 理论公式：`m(f) = (1 - cos(πf/53333)) / 2`（仅解释中频段，两端失配）
