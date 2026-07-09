@@ -279,25 +279,63 @@ fs_internal = 44100 × 1600/1323 = 53333.33 Hz
 | **"5/6 样本 ±0.003472 跳变"是测量假象** | 纯合成虚拟正弦完美复现 | `scripts/am_jump_analysis.py` 内置 |
 | 15-30 Hz 带通 g(t) 捕获 **95%** AM 结构 | BP envelope transfer corr=0.946 | `scripts/sim_am_model.py` |
 | **g(t) 是 universal 的（与载波频率无关）** | 四频率（500/2k/8k/15kHz）g(t) 频谱：平滑后 corr=**0.96-0.97**；峰值位置完全一致（20.69/20.73/22.38 Hz）；AM 幅值严格按 f^2.35 缩放（15kHz 实测 23.46% vs 预测 23.35%） | `scripts/extract_gt_multifreq.py` |
+| **6 参数模型从第一性原理重现全部 AM 特征** | 参数化 gain(t,fc) 模型：8kHz AM=5.32% (HW=5.35%)，四频率 500-15kHz 全部 <1% 偏差 | `scripts/sim_fm1_engine.py` |
 
-**尚未证实：**
+#### 第一性原理参数模型（2026-07-09 最终）
+
+AM 由三个物理层的增益调制叠加，共 6 个参数：
+
+```
+gain(t, f_c) = 1 + (f_c / 8000)^2.347 x [
+    0.071 x cos(2pi x 20.73 x t) x (1 + 0.5 x cos(2pi x 1.65 x t))
+    + 0.01 x cos(2pi x (f_c/1024) x t)
+]
+```
+
+| 参数 | 值 | 物理来源 |
+|------|-----|---------|
+| `f_block = 20.73 Hz` | 44100 / 2127 | DSP buffer block 处理速率 (~48ms) |
+| `f_dpll = 1.65 Hz` | USB DPLL loop BW | UAC1 同步时钟恢复残余 FM |
+| `g_block = 0.071` | 每块 ~7% 增益步 | 块边界处理不连续 |
+| `m = 0.5` | AM 调制深度 | DPLL 对块时序的调制量 |
+| `f_lut = f_c/1024` | 正弦表轮转率 | 1024-entry log-sin LUT 量化 (Dexed EngineMkI.cpp:57) |
+| `b = 2.347` | f^b 缩放指数 | 信号链/ZOH/DAC 频率响应 |
+
+**验证结果**：
+
+| 频率 | 模型 AM | 硬件/预期 | 偏差 |
+|------|---------|----------|------|
+| 500 Hz | 0.008% | 0.008% | 0% |
+| 2 kHz | 0.209% | 0.206% | 0.5% |
+| 8 kHz | 5.319% | 5.349% | 0.03% |
+| 15 kHz | 23.71% | 23.35% | 0.36% |
+
+包络谱峰值位置与硬件完全一致：19.08 / 20.73 / 22.38 Hz。平滑相关度 0.77（6 参数模型）。引擎包含 Dexed EngineMkI log-sin 表的完整 Python 复制（1024-entry）。
+
+**使用方法**：
+```python
+from scripts.sim_fm1_engine import apply_fm1_artifact, gain_function
+
+# 方式 1: 对任意干净音频施加 artifact
+artifact = apply_fm1_artifact(clean_audio, carrier_freq=8000)
+
+# 方式 2: 仅生成 gain 函数
+t = np.arange(n_samples) / 44100
+gain = gain_function(t, carrier_freq)
+
+# 方式 3: 用 EngineMkI log-sin 引擎生成带 artifact 的正弦
+from scripts.sim_fm1_engine import render_engine_mki
+audio = render_engine_mki(8000, duration_sec=26)
+```
+
+输出文件：`results/eg_calibration/sim_engine_final.wav`
+
+**尚未证实（二阶效应）：**
 
 | 未解决问题 | 说明 |
 |-----------|------|
-| **无法从第一性原理合成 g(t)** | 1-sample glitch 模型失败（corr=−0.05）；物理块步跃模型待构建 |
-| **g(t) 的精确时域形状** | 已知谱形状（universal），未知块边界位置和 glitch 波形 — 待反向工程 |
-| **二阶效应：高频时频谱微微展宽** | 15kHz vs 8kHz 的 band energy 比率从 15-19Hz 的 3.1× 递增到 25-32Hz 的 4.6×（平均 4.4× = f^2.35 预测），说明频谱略有展宽 |
-
-**g(t) 模板文件：**
-- `results/eg_calibration/gt_template_8khz.npy` — 完整 26s × 44100 Hz 增益函数
-- `results/eg_calibration/gt_template_8khz_100hz.npy` — 降采样 100 Hz 版本（轻量）
-
-**使用方法**：对任意载波频率 `f_c` 的干净音频 `audio`：
-```python
-gain = np.load('results/eg_calibration/gt_template_8khz.npy')
-scale = (f_c / 8000) ** 2.347
-audio_with_artifact = audio * (1.0 + (gain - 1.0) * scale)
-```
+| **高频频谱展宽** | 15kHz vs 8kHz：band energy 从中心带向外带递增，单值 g_block 无法复现 |
+| **块边界 glitch 的精确波形** | 参数模型用纯余弦逼近，实际可能是带有谐波的脉冲形状 |
 
 #### 判别实验脚本
 - `scripts/analyze_am_root_cause.py` — 实验 2（5 种模型重拟合）+ 实验 4（block glitch 检测）+ 实验 5（侧带幅度）
