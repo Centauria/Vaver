@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-Vaver 是一个用于校准和测试 **M-VAVE FM-1** 硬件 FM 合成器的 Python 工具包。FM-1 是一款预算 DX7 风格合成器，通过 MIDI SysEx 可编程。
+Vaver 是一个用于校准和测试 **M-VAVE FM-1** 硬件 FM 合成器的 Python 工具包。FM-1 是一款低预算 DX7 风格合成器，通过 MIDI SysEx 可编程。
 
 **最终目标**：精准测定 FM-1 合成器的包络特性（Level → amplitude, Rate → time）并在模拟器中实现。
 
@@ -42,27 +42,24 @@ vaver/
 │       ├── session.py         # Session recorder
 │       └── promote.py         # CSV → Python file generator
 ├── scripts/
-│   ├── calibrate_full*.py     # Full envelope calibration (latest)
-│   ├── calibrate_levels*.py   # Level amplitude measurement
-│   ├── calibrate_rates*.py    # Rate time measurement
-│   ├── calibrate_eg.py        * Unified calibration script (latest)
-│   ├── calibrate_v2.py        * Latest calibration + validation (12 HW/SIM sample configs)
+│   ├── calibrate_v2.py        * Latest calibration + validation
+│   ├── lineout_characterize.py  # FM-1 Line Out vs USB AM comparison
+│   ├── lineout_phase4_analysis.py  # Line Out analysis summary
 │   ├── render_compare.py      # Hardware vs simulator render
-│   ├── measure_envelope.py    # Original envelope measurement
-│   ├── analyze_envelope.py    # Envelope shape analyzer (linear/exp/stretched exp)
-│   ├── capture_shape_experiments.py  # Targeted HW envelope experiments
-│   ├── render_shape_experiments.py   # SIM equivalent + comparison
-│   └── compare_envelopes.py   # Onset-aligned HW vs SIM envelope comparison
+│   ├── analyze_envelope.py    # Envelope shape analyzer
+│   ├── sim_fm1_engine.py      # USB artifact model (NOT FM-1 engine behavior)
+│   ├── am_experiments.py      # AM frequency sweep experiments
+│   └── ...
 ├── tests/                     # pytest unit tests
 ├── docs/
 │   └── findings.md            # All discoveries & calibration data
 ├── results/
-│   ├── envelope_calibration.csv  # Latest R1-R4/L1-L4 measurement data
-│   └── read_calibration.m        # MATLAB reader/plotter
+│   ├── eg_calibration/        # Envelope calibration data
+│   ├── lineout_am/            # FM-1 Line Out vs USB comparison data
+│   └── read_calibration.m     # MATLAB reader/plotter
 ├── recordings/                # WAV files (hardware + simulator)
 ├── 128 SINE.yaml              # Calibration preset (Algorithm 32, OP6 only, FreqCoarse=8)
-├── 001 PIANO 1.yaml           # Baseline preset (Algorithm 19)
-└── tune_v35.py                # Legacy tuning script
+└── 001 PIANO 1.yaml           # Baseline preset (Algorithm 19)
 ```
 
 ## 核心发现
@@ -72,25 +69,34 @@ vaver/
 - **可靠写入方式**：`send_pc(127)` + `send_dx7_param(n, v)`，每个 param 间隔 300ms+
 - **OP 编号反转**：FM-1 屏幕 OP(N) = DX7 param for OP(7-N)
 
-### 2. 内部采样率（⚠ 2026-07-09 修正：原"53333Hz 已确认"结论已被推翻）
+### 2. AM 来源判别（2026-07-10 最终结论）
 
-**FM-1 是 44100 Hz 原生 USB 音频设备**（WASAPI/KS 接口仅接受 44100，所有高采样率为 OS 重采样）。原"内部以 53333.33 Hz 运行 Dexed 引擎再 SRC 到 44100 Hz"的结论已通过 2026-07-09 的离线判别实验推翻：
+**FM-1 的模拟输出（Line Out）本质上是干净的——此前观测到的 AM 几乎全部来自 USB 传输层。**
 
-- **推翻证据**：对 298 频点 AM-vs-f 数据拟合 5 种模型，纯幂律 `A·f^c`（c=2.347）R²=0.9992 **远超** SRC 模型（R²=0.986）；SRC 模型 fs 自由拟合时 fs→70000(∞)，`(1-cos(πf/fs))/2` 函数形式被数据明确拒绝
-- **33.33Hz 再解释**：原"边带间隔 = 44100/1323 → 1600/1323 → 53333Hz"假设内部率为 44100 的干净有理倍数。但 33.33Hz = 30ms USB 缓冲区同样说得通，且 33.33Hz 分量在信号谱中极弱（侧带/载波 ≈ 0.7%，仅为总 AM 5.3% 的 ~26%）
-- **AM 根因**：AM 主因是 FM-1 内部 ~20.75/22.40 Hz 的 DSP 块处理（48/45ms buffer），表现为 f^2.35 幂律宽带振幅噪声，不是 SRC 降采样
-- 详见 `docs/findings.md` 和 `scripts/analyze_am_root_cause.py`
+通过对比 FM-1 USB 数字输出与 FM-1 模拟 Line Out（经 Realtek 声卡采集），确认：
 
-**原"已确认"数据（保留作历史对照，但结论已推翻）**：
-- AM 深度拟合：50 频点，fs = 53355 ± 177 Hz，R²=0.995 → 现已证明是错误模型拟合出的虚假参数
-- 边带间隔：33.3142 ± 0.0106 Hz → 现可等价解释为 30ms USB 缓冲区
-- `(1 - cos(πf/53333)) / 2` 理论公式 → 被数据拒绝
+| 指标 | FM-1 USB | FM-1 Line Out |
+|------|---------|---------------|
+| 8kHz AM 深度 | 5.34% | 0.62% |
+| AM 频率依赖 | `f^2.33` 幂律 (R²=0.9992) | 平坦 ~0.6-1.7% |
+| 包络谱 20.73Hz 峰 | magnitude 463 | 无 (magnitude 0.5) |
+| 包络谱 7.81Hz 峰 | magnitude 51 | 无 (magnitude 0.8) |
+| 包络谱 1.65Hz 峰 | magnitude 77 | 无 (magnitude 0.7) |
+| 信号谱 ±1.65Hz 侧带 | 6-10% 载波 | 0.3% 载波（弱30×） |
+| 信号谱 ±7.81Hz 侧带 | 4-5% 载波 | 无 (<0.05%) |
+| 信号谱 ±20.73Hz 侧带 | 0.6-2% 载波 | 无 (<0.02%) |
 
-**最佳输出配置**：44100 Hz（唯一原生率）。
+**结论**：
+1. `f^2.33` 幂律 AM 是 **USB 传输层 artifact**，不是 FM-1 引擎行为
+2. 20.73Hz "DSP 块处理" AM 实际是 **Windows USB 音频驱动的缓冲区处理**
+3. 7.81Hz "sine LUT 量化" AM 也是 **USB 传输 artifact**
+4. 1.65Hz "DPLL FM" 主要是 USB，模拟路径有微弱残余（可能是 DAC 时钟抖动）
+5. FM-1 的实际音频信号（DAC 输出）本质上是干净的
 
-**AM 参数模型**（6 参数，第一性原理）：`scripts/sim_fm1_engine.py` — 
-`gain(t,f_c) = 1 + (f_c/8000)^2.347 × [0.071·cos(20.73t)(1+0.5·cos(1.65t)) + 0.01·cos(f_c/1024·t)]`。
-三个物理层：(1) DSP块处理@20.73Hz, (2) USB DPLL@1.65Hz, (3) 1024-sinLUT@f_c/1024。500Hz-15kHz验证全部<1%偏差，包络峰位与硬件完全一致。
+**对包络校准的影响**：USB AM 是测量 artifact，但不影响低频包络 shape（attack/decay/sustain/release 是几 Hz 的现象，20.73Hz AM 会被 Hilbert 包络提取滤掉）。如需干净的 AM-free 录音，应使用模拟路径。
+
+**实验脚本**：`scripts/lineout_characterize.py`（动态设备检测，Phase 0-3 自动化）
+**数据目录**：`results/lineout_am/`
 
 ### 3. 频率参数模型（2026-07-06 实验验证）
 
@@ -114,9 +120,9 @@ ratio = (100 + FreqFine) / 100
 
 ### 4. Envelope 校准（2026-07-06 重新校准 V2）
 
-**校准脚本**：`scripts/calibrate_v2.py`（完全重写，替代旧的 `calibrate_eg.py`）
+**校准脚本**：`scripts/calibrate_v2.py`
 
-#### 测量方法（改进版）
+#### 测量方法
 
 用 RMS 包络（0.5ms 窗口）+ 自适应录音时长 + 绝对阈值 onset 检测：
 
@@ -133,89 +139,56 @@ ratio = (100 + FreqFine) / 100
 
 L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板），无虚假 floor cap。
 
-实测值（OL=99，稳态 RMS）：
-| L | amp |
-|---|-----|
-| 0 | 0.000010 |
-| 50 | 0.000868 |
-| 99 | 0.053862 |
-
 拟合：`amp = 0.0566 * 10^((L-99) * 0.0376)` (≈0.75 dB/step)
 
-#### Rate 映射（2026-07-06 V2 实测）
+#### Rate 映射
 
-**R1 Attack**（10-90% rise time, ms）— 首次完整 0-99：
-| R1 | rise | R1 | rise |
-|-----|------|-----|------|
-| 0 | 25370 | 30 | 905 |
-| 10 | 8734 | 40 | 318 |
-| 20 | 3209 | 50 | 100 |
-| 25 | 1581 | 70 | 12 |
-| | | 99 | 0.6（窗限） |
+**R1 Attack**（10-90% rise time, ms）：
+| R1 | 0 | 10 | 20 | 25 | 30 | 40 | 50 | 70 | 99 |
+|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
+| rise | 25370 | 8734 | 3209 | 1581 | 905 | 318 | 100 | 12 | 0.6 |
 
-**R2 Decay1**（半衰期 ms, L2=25/50/75 中位数）：
-| R2 | hl | R2 | hl |
-|-----|-----|-----|-----|
-| 10 | 5377 | 50 | 66 |
-| 20 | 2230 | 70 | 10 |
-| 30 | 693 | 90 | 1.2 |
-| 40 | 235 | 99 | 0.7 |
-
-- **R3=0,L3=L2 配置**：消除旧配置中 instant jump to 0 导致的 transition artifact
+**R2 Decay1**（半衰期 ms）：
+| R2 | 10 | 20 | 30 | 40 | 50 | 70 | 90 | 99 |
+|-----|-----|-----|-----|-----|-----|-----|-----|-----|
+| hl | 5377 | 2230 | 693 | 235 | 66 | 10 | 1.2 | 0.7 |
 
 **R3 Decay2**（半衰期 ms，独立实测）：
-| R3 | hl | R3 | hl |
-|-----|-----|-----|-----|
-| 10 | 5538 | 50 | 64 |
-| 20 | 2264 | 70 | 11 |
-| 30 | 678 | 90 | 1.5 |
-| 40 | 235 | 99 | 1.0 |
+| R3 | 10 | 20 | 30 | 40 | 50 | 70 | 90 | 99 |
+|-----|-----|-----|-----|-----|-----|-----|-----|-----|
+| hl | 5538 | 2264 | 678 | 235 | 64 | 11 | 1.5 | 1.0 |
 
-- **旧推测 "R3 ≈ 0.4×R2" 完全错误**：R3 在低 Rate 时比 R2 稍慢，高速率时相似
-- 衰减是纯指数 → 半衰期与 target level 无关
-- **L3=99 排除**：target=peak 使半衰期无法测量
-- R1=0-32 首次成功测量（自适应 90s 录音）
-
-**R4 Release**（T10, ms）— R4=71 由 128 SINE HW 验证（T10=29ms）：
-| R4 | T10 | R4 | T10 |
-|-----|-----|-----|-----|
-| 0 | 50445 | 45 | 462 |
-| 10 | 19809 | 50 | 212 |
-| 20 | 7661 | 60 | 81 |
-| 30 | 2396 | 71 | 29 |
-| 40 | 826 | 99 | 5 |
+**R4 Release**（T10, ms）：
+| R4 | 0 | 10 | 20 | 30 | 40 | 45 | 50 | 60 | 71 | 99 |
+|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
+| T10 | 50445 | 19809 | 7661 | 2396 | 826 | 462 | 212 | 81 | 29 | 5 |
 
 #### 数据文件
 - `results/eg_calibration/r1.csv` — R1 0-99 高精度 sweep
-- `results/eg_calibration/r2.csv` — R2×L2 网格（30 条，R3=0,L3=L2 配置）
-- `results/eg_calibration/r3.csv` — R3×L3 网格（30 条，首次独立测量，R4=0,L4=L3）
+- `results/eg_calibration/r2.csv` — R2×L2 网格
+- `results/eg_calibration/r3.csv` — R3×L3 网格（首次独立测量）
 - `results/eg_calibration/r4.csv` — R4 0-99 T10/T50
 - `results/eg_calibration/levels.csv` — 统一 Level 振幅
 - `results/eg_calibration/outlevel.csv` — OutLevel 振幅
-- `results/eg_calibration/validate_128sine_hw.wav` — 128 SINE HW 实录
-- `results/eg_calibration/validate_128sine_sim.wav` — SIM 渲染对照
-- `results/compare_samples/*_hw.wav` + `*_sim.wav` — 12 组 EG 变体对照样本（单声道，便于人工对比）
+- `results/compare_samples/*_hw.wav` + `*_sim.wav` — HW/SIM 对照样本
 
-### 4. Simulator 实现
+### 5. Simulator 实现
 
 `src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器。
 
 `_Env` class 模型：
-- **Attack**：delayed-exponential（R1=99 用 fast tau=0.4ms, delay=3.3ms），**不包含** HW attack overshoot lookup table
+- **Attack**：delayed-exponential（R1=99 用 fast tau=0.4ms, delay=3.3ms）
 - **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
 - **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
-- **Release**（note_off 触发）：指数衰减，半衰期 = T10 / 3.3219（R4_TIME_TABLE 存 T10）
+- **Release**（note_off 触发）：指数衰减，半衰期 = T10 / 3.3219
 - **Level 映射**：统一 `LEVEL_TABLE`（dB-linear，所有 L1-L4 共用）
 - **频率**：FreqCoarse 直接整数倍率，FreqFine 线性 `(100+fine)/100`
 
 已知问题：
-- Attack overshoot settling：HW 在 R1=99 attack 后有 ~20ms 快速回落（peak→~80%），SIM 用 delayed-exponential 无此行为
-- R2 在低速（≤30）时半衰期随 L2 变化 ±30%，可能受 measurement artifact 影响
+- Attack overshoot settling：HW 在 R1=99 attack 后有 ~20ms 快速回落
 - Attack shape 模型：delayed-exponential（R²<0.85），HW 数据显示 stretched exponential 更合适（R²>0.99）
 - L=0 特殊行为：target level=0 时 FM-1 强制快速衰减（即使 Rate 很低），SIM 未实现
-- R4≥60 高速释放时 T10 测量受 5ms search-start skip 影响，可能偏低
-- **SIM 频率漂移**：部分配置的 SIM 输出在约 3.9s 处出现 +20Hz 的频率跳变，怀疑与 Pitch EG 或 LFO 的数值累积误差有关
-- **R1=0 instant jump 未实现**：SIM 在 R1=0 时无输出（peak=0.0000），而 HW 正常
+- R1=0 instant jump 未实现：SIM 在 R1=0 时无输出（peak=0.0000），而 HW 正常
 
 #### 校准—模拟器闭环
 
@@ -233,9 +206,10 @@ uv run python scripts/calibrate_v2.py --phase validate  # 128 SINE HW vs SIM 对
 | `src/vaver/test/envelope_data.py` | Hardware-calibrated lookup tables (R1-R4, L1-L4) |
 | `docs/findings.md` | All discoveries & calibration data |
 | `results/eg_calibration/*.csv` | Latest R1-R4/L1-L4 measurement data |
-| `results/read_calibration.m` | MATLAB reader/plotter |
-| `scripts/calibrate_v2.py` | Unified calibration script (replaces calibrate_eg.py), also exports HW/SIM comparison samples |
-| `scripts/exp_freqfine.py` | FreqFine linear ratio verification experiment |
+| `results/lineout_am/` | FM-1 Line Out vs USB AM comparison data |
+| `scripts/calibrate_v2.py` | Unified calibration script |
+| `scripts/lineout_characterize.py` | FM-1 Line Out AM characterization |
+| `scripts/sim_fm1_engine.py` | USB artifact model (NOT FM-1 engine behavior) |
 
 ## 使用方式
 
@@ -255,21 +229,17 @@ synth = DX7Synth(load_yaml_voice('128 SINE.yaml'))
 audio = synth.render(60, 100, output_gain=0.08, note_off_time=1.5, duration=2.0)
 ```
 
-### 导出人工审核样本
+### FM-1 Line Out AM 对比实验
 ```bash
-# 生成 12 组 128 SINE 变体的 HW/SIM 配对样本
-uv run python scripts/calibrate_v2.py --phase validate
+# 自动检测设备，运行全部 Phase
+uv run python scripts/lineout_characterize.py --phase all
 
-# 选择特定配置（dry-run 模式，仅列出配置）
-uv run python scripts/calibrate_v2.py --phase validate --dry-run
+# 单独运行某个 Phase
+uv run python scripts/lineout_characterize.py --phase 0  # 连接验证
+uv run python scripts/lineout_characterize.py --phase 1  # 底噪测量
+uv run python scripts/lineout_characterize.py --phase 2  # 8kHz 核心对比
+uv run python scripts/lineout_characterize.py --phase 3  # 频率扫描
 ```
-
-导出说明：
-- 基于 `128 SINE.yaml`，仅修改 OP6 的 EG 参数
-- HW 录音保持双声道原始采集，保存时混合为单声道（方便人类对比）
-- SIM 输出为单声道 int16
-- 文件名包含完整 EG 参数，如 `R1=40_L1=99_R2=30_L2=50_R3=0_L3=50_R4=0_L4=50_hw.wav`
-- 保存路径：`results/compare_samples/`
 
 ## CLI 参考
 
@@ -280,88 +250,31 @@ uv run python scripts/calibrate_v2.py --phase validate --dry-run
 ```bash
 uv run vaver list-devices
 ```
-列出所有 MIDI 输入/输出端口和音频设备，并自动检测 FM-1。
 
 ### MIDI 发送
 
 ```bash
-# 发送单个音符
 uv run vaver send-note C4 -v 100 -d 2.0
-uv run vaver send-note 60 --velocity 100 --duration 2.0 --channel 1 --midi-device "FM-1 Midi 4"
-
-# 发送 CC（支持名称或编号）
 uv run vaver send-cc 7 100
-uv run vaver send-cc MODULATION 100
-
-# 发送 Program Change
 uv run vaver send-pc 127
-
-# 发送 Algorithm
 uv run vaver send-algo 19
-
-# 发送任意 DX7 SysEx 参数（先载入 preset 再发 param）
 uv run vaver send-param 11 0    # L Curve = -LN
-uv run vaver send-param 116 2   # OP6 L Curve = +LN
-uv run vaver send-param --no-preset 134 5   # 跳过 preset 重载
 ```
 
 ### 音频录制
 
 ```bash
-# 基础录音
-uv run vaver record output.wav -d 5.0
-
-# 录音 + 同时发送音符
-uv run vaver record output.wav -d 2.0 -n C4 -v 100
-
-# 录音 + CC
-uv run vaver record output.wav -d 2.0 -n C4 --cc "MODULATION=100" --cc "VOLUME=100"
-
-# 指定设备
-uv run vaver record output.wav -d 2.0 -n C4 -m "FM-1 Midi 4" -dev 1
-
-# 手动停止（不指定 -d）
-uv run vaver record output.wav -n C4
-```
-
-### Session（一次性录音）
-
-```bash
-# 发送音符 → 录音 → 自动停止
+uv run vaver record output.wav -d 2.0 -n C4
 uv run vaver session session.wav -n C4 -d 5.0
 ```
 
-### 测试套件（`vaver test`）
+### 测试套件
 
 ```bash
-# 被动侦听 MIDI 消息（调试用）
 uv run vaver test listen -d 30 -o results/listen.csv
-
-# Program Change 测试
 uv run vaver test pc --sample "0,1,127" --all --record-dir recordings/
-
-# CC 粗扫（0-127）
 uv run vaver test cc coarse --auto --record-dir recordings/
-
-# CC 细扫（指定编号）
-uv run vaver test cc fine 20,21,45 --points 9 --record-dir recordings/
-
-# CC 14bit 验证
-uv run vaver test cc 14bit 20,21
-
-# SysEx 协议探测
-uv run vaver test sysex --dx7-dump -m "FM-1 Midi 4"
-
-# 全参数自动化测试（156 params + 频谱分析）
 uv run vaver test sysex-params --from-param 0 --to-param 155
-uv run vaver test sysex-params --yaml "128 SINE.yaml" --from-param 105 --to-param 125
-
-# 禁用 simulator 对照
-uv run vaver test sysex-params --no-sim
-
-# CSV 结果固化
-uv run vaver test promote results/cc_fine.csv --target src/vaver/midi/fm1_params.py
-uv run vaver test promote results/sysex.csv --target src/vaver/midi/fm1_params.py --dry-run
 ```
 
 ### 全局选项
@@ -385,8 +298,9 @@ uv run vaver test promote results/sysex.csv --target src/vaver/midi/fm1_params.p
 - [x] R3 独立测量（不再推测为 R2 的 0.4×）
 - [x] R4 Release 修正（128 SINE 验证：R4=71 T10=29ms）
 - [x] FreqCoarse/FreqFine 模型修正（直接倍率 + 线性 FreqFine）
-- [ ] 攻击形状改进（从 delayed-exponential 改为 stretched exponential，R² 0.99+ vs 线性 0.41）
-- [ ] L=0 特殊行为：当 target level=0 时 HW 强制快速衰减（低 Rate 时差 100x）
+- [x] AM 来源判别：Line Out 实验确认 AM 是 USB artifact，非 FM-1 引擎行为
+- [ ] 攻击形状改进（从 delayed-exponential 改为 stretched exponential）
+- [ ] L=0 特殊行为：当 target level=0 时 HW 强制快速衰减
 - [ ] SIM attack overshoot settling（HW 在 attack 后 ~20ms 内快速回落 10-20%）
 - [ ] 实现 Rate Scaling
 - [ ] 完成全 156 参数自动化 sweep
