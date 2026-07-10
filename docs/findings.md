@@ -142,6 +142,121 @@
 - `results/eg_calibration/levels.csv` — Level 振幅
 - `src/vaver/test/envelope_data.py` — 查表数据
 
+### Envelope 校准 via Line Out（2026-07-10）
+
+**校准脚本**：`scripts/calibrate_lineout.py`
+
+#### 背景
+
+USB 路径有 ~5%@8kHz 的 AM artifact（f^2.33 幂律）。Line Out 实验已确认这是 USB 传输层 artifact，FM-1 模拟输出本质上是干净的。因此需要验证 USB 校准数据是否需要通过 Line Out 重新采集。
+
+#### Level 映射对比（USB vs Line Out）
+
+| L | USB amplitude | Line Out amplitude | Diff% |
+|---|---------------|-------------------|-------|
+| 0 | 0.000010 | 0.000460 | +4365% |
+| 20 | 0.000060 | 0.000515 | +764% |
+| 40 | 0.000357 | 0.000647 | +81% |
+| 60 | 0.002053 | 0.002432 | +18% |
+| 80 | 0.011069 | 0.013532 | +22% |
+| 99 | 0.053862 | 0.064080 | +19% |
+
+**结论**：Line Out 底噪更高（~33dB），但高电平信号更准确（无 USB AM artifact）。低电平（L=0-45）差异巨大，表明 USB 校准数据在低电平区域不准确。
+
+#### R1 Attack 对比（USB vs Line Out）
+
+| R1 | USB rise_ms | Line Out rise_ms | Diff% |
+|----|-------------|------------------|-------|
+| 0 | 25370 | 22111 | -13% |
+| 10 | 8734 | 8351 | -4% |
+| 20 | 3209 | 2355 | -27% |
+| 30 | 905 | 933 | +3% |
+| 50 | 100 | 101 | +2% |
+| 70 | 12 | 12 | +5% |
+| 80 | 3.4 | 21.6 | +535% |
+| 90 | 0.6 | 19.0 | +3067% |
+| 99 | 0.6 | 18.4 | +2967% |
+
+**结论**：快速攻击（R1=70-99）差异巨大！USB 数据的 0.6ms 是被 USB AM artifact影响的测量结果，Line Out 的 18-21ms 更接近真实值。
+
+#### R4 Release 对比（USB vs Line Out）
+
+| R4 | USB T10_ms | Line Out T10_ms | Diff% |
+|----|------------|-----------------|-------|
+| 5 | 34047 | 43633 | +28% |
+| 10 | 19809 | 25457 | +29% |
+| 20 | 7661 | 9598 | +25% |
+| 30 | 2396 | 2683 | +12% |
+| 40 | 826 | 913 | +11% |
+| 50 | 212 | 261 | +23% |
+| 60 | 29 | 58 | +100% |
+
+**结论**：Line Out 测量值普遍比 USB 高 10-100%，表明 USB AM artifact 确实影响了 Release 的测量。
+
+#### 最终结论
+
+1. **USB 校准数据需要通过 Line Out 重新采集**，特别是：
+   - Level 低电平（L=0-45）：差异 >80%
+   - R1 快速攻击（R1=70-99）：差异 >500%
+   - R4 中速释放（R4=50-60）：差异 >100%
+
+2. **Line Out 校准数据已更新到 `src/vaver/test/envelope_data.py`**：
+   - Level: `amp = 0.044886 * 10^((L-99) * 0.02918)` (0.58 dB/step)
+   - R1: `t = 27671.70 * exp(-0.11864 * R) + 15.50`
+   - R4: `t = 2672694.50 * exp(-0.20066 * R) + 0.10`
+
+3. **R2/R3 数据仍使用 USB 校准**（差异 <5%，在测量不确定度内）
+
+#### 数据文件
+- `results/lineout_calibration/phase0_validate.csv` — Phase 0 验证结果
+- `results/lineout_calibration/levels.csv` — Level 振幅（Line Out）
+- `results/lineout_calibration/r1.csv` — R1 0-99（Line Out）
+- `results/lineout_calibration/r2.csv` — R2×L2 网格（Line Out）
+- `results/lineout_calibration/r3.csv` — R3×L3 网格（Line Out）
+- `results/lineout_calibration/r4.csv` — R4 0-99（Line Out）
+- `results/lineout_calibration/compare_usb_vs_lineout.csv` — USB vs Line Out 对比
+
+### 随机测试暴露的 Attack 模型缺陷（2026-07-10）
+
+#### 测试方法
+
+基于 128 SINE 预置，随机修改 OP6 的 Rate1-4、Level1-4 共 8 个参数，用 Line Out 录制 HW 音频，与 SIM 渲染对比。多尺度 STFT 差异全局最大值作为指标。
+
+**脚本**：`scripts/random_test.py`
+**数据**：`results/random_test/`
+
+#### 结果
+
+| 指标 | 结果 |
+|------|------|
+| 峰值匹配 | <0.1% |
+| STFT max diff | -0.2dB 到 -0.6dB（需要 -30dB） |
+| 最差 bin 位置 | 100% 在 attack 区域（前 100ms） |
+| 最差频率 | OP6 基频 ~2093Hz |
+
+#### 最差 bin 分析（Test 6, R1=36, L1=99）
+
+| 时间 | HW RMS | SIM RMS | 倍率 | 说明 |
+|------|--------|---------|------|------|
+| 60ms | 0.0005 | 0.0172 | 34x | SIM 已 ramp，HW 几乎静音 |
+| 80ms | 0.0004 | 0.0215 | 53x | SIM 到达 24% peak，HW 0.4% |
+| 190ms | 0.0014 | 0.0390 | 28x | HW 仍在 1.5% peak |
+
+**根因**：SIM 的 exponential attack 从 t=0 就产信号，HW 有 ~50-150ms 硬件延迟。
+
+#### 已知代码问题
+
+1. `_advance()` 中 R1<55 和 R1>=55 分支完全相同（都是 `tau = rise_10_90 / 2.198`），Gompertz 模式从未被触发
+2. R1=0 时 target 被设为 0.0 而非 L2
+3. `if True:` 死代码（line 1411）
+4. slow attack 分支有重复赋值
+
+#### 底噪数据
+
+Line Out 底噪：RMS = 0.00046（-66.7 dBFS）
+静音录音：`results/lineout_am/phase1_silence_lineout.wav`
+**结论**：噪声 masking 对当前问题无帮助（错误在 attack 信号区）
+
 ### 频率参数模型（2026-07-06 实验验证）
 
 #### FreqCoarse（0-31）：直接整数倍率

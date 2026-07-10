@@ -34,3 +34,6 @@ results/
 
 # Temporary scripts and data
 tmp/
+
+# Session handoff (internal notes, not for version control)
+HANDOFF.md
