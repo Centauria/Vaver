@@ -1084,26 +1084,12 @@ class _Env:
                 self.decay_factor = 0.99
             else:
                 rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-                if rise_10_90_ms < 50:
-                    # Fast attack (R1>=55): exponential rise
-                    tau_ms = rise_10_90_ms / 2.198
-                    self.attack_tau_ms = max(tau_ms, 0.01)
-                    self.attack_delay_ms = 0.0
-                    self.attack_samples = 0
-                    self.inc = 0.0
-                    self.decay_factor = 0.99
-                else:
-                    # Slow attack (R1<55): Gompertz curve
-                    delay_ms = rise_10_90_ms * 0.15
-                    b = max(5.0, 3000.0 / max(rise_10_90_ms, 1.0))
-                    c = 1.0 / max(rise_10_90_ms, 1.0)
-                    self.attack_tau_ms = -4.0
-                    self.attack_delay_ms = delay_ms
-                    self.attack_ramp_ms = b
-                    self.attack_exponent = c
-                    self.attack_samples = 0
-                    self.inc = 0.0
-                    self.decay_factor = 0.99
+                tau_ms = rise_10_90_ms / 2.198
+                self.attack_tau_ms = max(tau_ms, 0.01)
+                self.attack_delay_ms = 0.0
+                self.attack_samples = 0
+                self.inc = 0.0
+                self.decay_factor = 0.99
         else:
             self.inc = 0.0
             # Decay/Release: exponential with half-life from calibration
@@ -1185,14 +1171,15 @@ class _Env:
                             self.level = self.target
                             self._advance(self.ix + 1)
             else:
-                # Rising decay
-                self.level *= self.decay_factor
+                # Rising decay (release when L4 > current level)
+                # Use exponential approach: level moves toward target
+                self.level = self.target + (self.level - self.target) * self.decay_factor
                 if self.level >= self.target * 0.999:
                     self.level = self.target
                     self._advance(self.ix + 1)
         else:
-            # Exponential decay
-            self.level *= self.decay_factor
+            # Exponential decay (level > target)
+            self.level = self.target + (self.level - self.target) * self.decay_factor
             if self.level <= self.target * 1.001 + 1e-8:
                 self.level = self.target
                 if self.ix == 2:
