@@ -70,6 +70,55 @@ def find_fm1_audio() -> Tuple[Optional[AudioDevice], Optional[AudioDevice]]:
     return input_dev, output_dev
 
 
+def find_input_device(name_pattern: str,
+                      host_api: Optional[str] = None,
+                      prefer_channel_count: Optional[int] = None,
+                      ) -> Optional[AudioDevice]:
+    """Find an input device whose name contains *name_pattern*.
+
+    Parameters
+    ----------
+    name_pattern : str
+        Substring to match (case-insensitive) in device name.
+        Use e.g. "Realtek" + "Line" by passing "Line" and checking
+        caller-side, or pass a single keyword that uniquely identifies
+        the device.
+    host_api : str, optional
+        If given, only match devices whose host API name contains this
+        substring (case-insensitive).  Common values: "WDM-KS", "WASAPI",
+        "MME".
+    prefer_channel_count : int, optional
+        If given, prefer devices with exactly this many input channels.
+        Ties are broken by picking the first match.
+
+    Returns
+    -------
+    AudioDevice or None
+    """
+    pattern_lower = name_pattern.lower()
+    api_lower = host_api.lower() if host_api else None
+
+    candidates: List[AudioDevice] = []
+    for dev in list_input_devices():
+        if pattern_lower not in dev.name.lower():
+            continue
+        if api_lower:
+            dev_api = sd.query_hostapis(dev.host_api)["name"].lower()
+            if api_lower not in dev_api:
+                continue
+        candidates.append(dev)
+
+    if not candidates:
+        return None
+
+    if prefer_channel_count is not None:
+        exact = [d for d in candidates if d.max_input_channels == prefer_channel_count]
+        if exact:
+            candidates = exact
+
+    return candidates[0]
+
+
 def print_all_devices() -> None:
     devices = sd.query_devices()
     print(f"{'Idx':<5} {'Name':<40} {'In':<4} {'Out':<4} {'SR':<8} {'Host API':<20} {'Default':<10}")
