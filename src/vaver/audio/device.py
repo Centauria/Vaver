@@ -70,6 +70,47 @@ def find_fm1_audio() -> Tuple[Optional[AudioDevice], Optional[AudioDevice]]:
     return input_dev, output_dev
 
 
+def find_lineout_device(prefer_host_api: Optional[str] = "WDM-KS",
+                         exclude: Optional[tuple] = None) -> Optional[AudioDevice]:
+    """Find the PC Line-In device used to capture FM-1's analog Line Out.
+
+    A line input is identified by the substring ``line`` (English device
+    names such as "Line input") or ``线路`` (Chinese "线路输入"). Microphone
+    inputs are explicitly excluded so a fallback search can never resolve to a
+    mic instead of the line input.
+
+    Parameters
+    ----------
+    prefer_host_api : str, optional
+        If given, line inputs on this host API are tried first (defaults to
+        "WDM-KS" for lowest latency).
+    exclude : tuple of str, optional
+        Substrings (lowercase) that disqualify a device. Defaults to
+        ``("mic", "麦克风", "microphone")``.
+
+    Returns
+    -------
+    AudioDevice or None
+    """
+    exclude = exclude or ("mic", "麦克风", "microphone")
+
+    def is_line(d: AudioDevice) -> bool:
+        low = d.name.lower()
+        if any(p in low for p in exclude):
+            return False
+        return ("line" in low) or ("线路" in low)
+
+    candidates = [d for d in list_input_devices() if is_line(d)]
+    if prefer_host_api:
+        api_lower = prefer_host_api.lower()
+        pref = [d for d in candidates
+                if api_lower in sd.query_hostapis(d.host_api)["name"].lower()]
+        if pref:
+            candidates = pref
+
+    return candidates[0] if candidates else None
+
+
 def find_input_device(name_pattern: str,
                       host_api: Optional[str] = None,
                       prefer_channel_count: Optional[int] = None,
