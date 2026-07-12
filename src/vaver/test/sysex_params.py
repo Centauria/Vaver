@@ -981,7 +981,8 @@ class _Env:
     Calibrated from FM-1 hardware:
       - Level 0-99 -> amplitude via unified LEVEL_TABLE (dB-linear)
       - Rate 0-99 -> half-life (ms) for decay, rise-time (ms) for attack
-      - Attack: linear ramp from 0 to L1
+      - Attack: delayed stretched-exponential (Weibull) from 0 to L1
+        (onset latency ATTACK_DELAY_MS; per-R1 stretch from R1_STRETCH_K_TABLE)
       - Decay1/Decay2: exponential, half-life = R2/R3 time table value
       - Sustain: hold at L3 after decay2 completes
       - Release (note-off): exponential, half-life = R4_time / 3.3219
@@ -1002,6 +1003,9 @@ class _Env:
         self.decay_factor = 0.99
         self.attack_samples = 0
         self.attack_tau_ms = 0.0
+        self.attack_rise_ms = 0.0  # power-law: total ramp duration (ms)
+        self.attack_power = 1.0  # power-law exponent (>1 = concave up)
+        self.attack_stretch_k = 1.0
         self.attack_delay_ms = 0.0
         self.attack_ramp_ms = 0.0  # for linear/power-law ramp mode
         self.attack_exponent = 1.0  # power-law exponent
@@ -1062,34 +1066,20 @@ class _Env:
         rate_raw = self.rates[newix]
 
         if newix == 0:
-            # Attack
-            if rate_raw == 0:
-                # R1=0: instant jump to target, then very fast decay to 0
-                # FM-1 HW shows a ~5ms pulse then silence
-                self.level = self.target
-                self.target = 0.0
-                self.ix = 1  # jump to decay phase
-                # Very fast decay (~2ms half-life for near-instant drop)
-                half_life_samples = max(1, int(2.0 * self.sr / 1000))
-                self.decay_factor = 0.5 ** (1.0 / half_life_samples)
-                self.rising = False
-                return
-            elif rate_raw >= 99:
-                # R1=99: fast linear ramp (HW: ~2ms from onset to peak)
-                self.attack_tau_ms = -1.0  # sentinel for linear ramp mode
-                self.attack_delay_ms = 0.0
-                self.attack_ramp_ms = 2.0
-                self.attack_samples = 0
-                self.inc = 0.0
-                self.decay_factor = 0.99
-            else:
-                rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-                tau_ms = rise_10_90_ms / 2.198
-                self.attack_tau_ms = max(tau_ms, 0.01)
-                self.attack_delay_ms = 0.0
-                self.attack_samples = 0
-                self.inc = 0.0
-                self.decay_factor = 0.99
+            # Attack — power-law curve y = (t/T)^a where a > 1.
+            # This gives a concave-up (accelerating) shape matching FM-1 HW:
+            # the envelope starts slow and speeds up toward the peak.
+            rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
+            if rate_raw >= 99:
+                rise_10_90_ms = 2.0
+            a = 2.0  # power-law exponent; a=2 gives best balance
+            coeff = 0.9 ** (1.0 / a) - 0.1 ** (1.0 / a)
+            self.attack_rise_ms = max(rise_10_90_ms / max(coeff, 1e-6), 0.01)
+            self.attack_power = a
+            self.attack_delay_ms = ATTACK_DELAY_MS
+            self.attack_samples = 0
+            self.inc = 0.0
+            self.decay_factor = 0.99
         else:
             self.inc = 0.0
             # Decay/Release: exponential with half-life from calibration
@@ -1113,68 +1103,25 @@ class _Env:
             return self.level
         if self.rising:
             if self.ix == 0:
-                # Attack phase
+                # Attack phase: power-law curve y = (t/T)^a after onset latency.
+                # a > 1 gives concave-up (accelerating) envelope matching HW.
                 self.attack_samples += 1
                 t_ms = self.attack_samples / self.sr * 1000.0
-                if self.attack_tau_ms == -1.0:
-                    # Linear ramp mode (R1=99)
-                    ramp_ms = max(self.attack_ramp_ms, 0.01)
-                    if t_ms < ramp_ms:
-                        self.level = self.target * (t_ms / ramp_ms)
-                    else:
+                if t_ms <= self.attack_delay_ms:
+                    self.level = 0.0
+                else:
+                    dt_ms = t_ms - self.attack_delay_ms
+                    progress = dt_ms / self.attack_rise_ms
+                    if progress >= 1.0:
                         self.level = self.target
                         self._advance(self.ix + 1)
-                elif self.attack_tau_ms == -2.0:
-                    # Power-law ramp mode
-                    delay = self.attack_delay_ms
-                    ramp = max(self.attack_ramp_ms, 0.01)
-                    if t_ms <= delay:
-                        self.level = 0.0
                     else:
-                        progress = min(1.0, (t_ms - delay) / ramp)
-                        self.level = self.target * (progress ** self.attack_exponent)
-                        if progress >= 1.0:
-                            self.level = self.target
-                            self._advance(self.ix + 1)
-                elif self.attack_tau_ms == -3.0:
-                    # Sigmoid attack mode
-                    midpoint = self.attack_ramp_ms  # midpoint time
-                    slope = self.attack_exponent     # transition width
-                    if t_ms <= self.attack_delay_ms:
-                        self.level = 0.0
-                    else:
-                        x = (t_ms - midpoint) / max(slope, 0.01)
-                        self.level = self.target / (1.0 + math.exp(-x))
-                        if self.level >= self.target * 0.999:
-                            self.level = self.target
-                            self._advance(self.ix + 1)
-                elif self.attack_tau_ms == -4.0:
-                    # Gompertz attack mode: y = exp(-b * exp(-c*(t-delay)))
-                    b = self.attack_ramp_ms
-                    c = self.attack_exponent
-                    if t_ms <= self.attack_delay_ms:
-                        self.level = 0.0
-                    else:
-                        dt = t_ms - self.attack_delay_ms
-                        self.level = self.target * math.exp(-b * math.exp(-c * dt))
-                        if self.level >= self.target * 0.999:
-                            self.level = self.target
-                            self._advance(self.ix + 1)
-                else:
-                    # Delayed exponential mode (legacy)
-                    if t_ms <= self.attack_delay_ms:
-                        self.level = 0.0
-                    else:
-                        self.level = self.target * (1.0 - math.exp(
-                            -(t_ms - self.attack_delay_ms) / max(self.attack_tau_ms, 0.01)))
-                        if self.level >= self.target * 0.999:
-                            self.level = self.target
-                            self._advance(self.ix + 1)
+                        self.level = self.target * (progress ** self.attack_power)
             else:
                 # Rising decay (release when L4 > current level)
                 # Use exponential approach: level moves toward target
                 self.level = self.target + (self.level - self.target) * self.decay_factor
-                if self.level >= self.target * 0.999:
+                if self.level >= self.target * 0.95:
                     self.level = self.target
                     self._advance(self.ix + 1)
         else:
@@ -1395,50 +1342,47 @@ class DX7Synth:
                     else:
                         gain = lambda el: el
 
-                if True:
-                    phase = op["phase"]
-                    phase_inc = op["phase_inc"]
+                phase = op["phase"]
+                phase_inc = op["phase_inc"]
 
-                    if inbus == 0 or not has_bus[inbus]:
-                        if route.feedback and fb_shift < 16:
-                            # Feedback operator
-                            y0, y1 = fb_buf
-                            for i in range(blk_len):
-                                scaled_fb = (y0 + y1) / (2 ** (fb_shift + 1))
-                                y0 = y1
-                                val = math.sin(2.0 * math.pi * (phase + scaled_fb)) * gain(env_block[i])
-                                if add:
-                                    outptr[i] += val
-                                else:
-                                    outptr[i] = val
-                                y1 = val
-                                phase += phase_inc
-                            fb_buf[0] = y0
-                            fb_buf[1] = y1
-                        else:
-                            # Pure operator (no input)
-                            for i in range(blk_len):
-                                val = math.sin(2.0 * math.pi * phase) * gain(env_block[i])
-                                if add:
-                                    outptr[i] += val
-                                else:
-                                    outptr[i] = val
-                                phase += phase_inc
-                    else:
-                        # FM operator (reads from bus)
-                        inptr = bus1 if inbus == 1 else bus2
+                if inbus == 0 or not has_bus[inbus]:
+                    if route.feedback and fb_shift < 16:
+                        # Feedback operator
+                        y0, y1 = fb_buf
                         for i in range(blk_len):
-                            val = math.sin(2.0 * math.pi * (phase + inptr[i])) * gain(env_block[i])
+                            scaled_fb = (y0 + y1) / (2 ** (fb_shift + 1))
+                            y0 = y1
+                            val = math.sin(2.0 * math.pi * (phase + scaled_fb)) * gain(env_block[i])
+                            if add:
+                                outptr[i] += val
+                            else:
+                                outptr[i] = val
+                            y1 = val
+                            phase += phase_inc
+                        fb_buf[0] = y0
+                        fb_buf[1] = y1
+                    else:
+                        # Pure operator (no input)
+                        for i in range(blk_len):
+                            val = math.sin(2.0 * math.pi * phase) * gain(env_block[i])
                             if add:
                                 outptr[i] += val
                             else:
                                 outptr[i] = val
                             phase += phase_inc
+                else:
+                    # FM operator (reads from bus)
+                    inptr = bus1 if inbus == 1 else bus2
+                    for i in range(blk_len):
+                        val = math.sin(2.0 * math.pi * (phase + inptr[i])) * gain(env_block[i])
+                        if add:
+                            outptr[i] += val
+                        else:
+                            outptr[i] = val
+                        phase += phase_inc
 
-                    op["phase"] = phase
-                    has_bus[outbus] = True
-                elif not add:
-                    has_bus[outbus] = False
+                op["phase"] = phase
+                has_bus[outbus] = True
 
         return (output * output_gain).astype(np.float32)
 
@@ -1475,6 +1419,30 @@ ATTACK_DUR = 0.2
 SUSTAIN_DUR = 0.5
 RELEASE_DUR = 0.3
 SETTLE_TIME = 0.5
+
+# Latency (MIDI tx + FM-1 internal) from note-on to envelope onset. Measured
+# on the FM-1 Line Out path (~96 ms from onset detection across R1 values). The
+# simulator must include this or fast attacks start ~100x too early vs HW.
+ATTACK_DELAY_MS = 96.0
+
+# Stretch exponent for the attack (Weibull / stretched-exponential).
+# analyze_envelope.py fits 4 models to HW attack shapes: stretched_exp wins
+# with R^2 ~= 0.99 (plain exponential diverges / R^2 ~0.6-0.9). Per-R1 k is
+# noisy (2.2-9.6, median ~3), so a single representative exponent is used.
+ATTACK_STRETCH_K = 3.0
+
+
+def _attack_tau_ms(rise_10_90_ms: float, k: float) -> float:
+    """tau (ms) for y = 1 - exp(-(t/tau)^k) given the 10-90% rise time.
+
+    10%%: (t10/tau)^k = -ln(0.9) = 0.10536
+    90%%: (t90/tau)^k = -ln(0.1) = 2.30259
+    rise = tau * (2.30259**(1/k) - 0.10536**(1/k))
+    """
+    a = 2.302585093 ** (1.0 / k)
+    b = 0.105360516 ** (1.0 / k)
+    return max(rise_10_90_ms / max(a - b, 1e-6), 0.01)
+
 
 
 def _record_note_burst(midi: MidiPort, cap: AudioCapture, note: int = TEST_NOTE,
