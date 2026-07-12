@@ -36,7 +36,7 @@ from scipy.optimize import curve_fit
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from vaver.audio.capture import AudioCapture
-from vaver.audio.device import find_input_device
+from vaver.audio.device import find_input_device, find_lineout_device
 from vaver.midi.port import MidiPort
 
 SR = 44100
@@ -48,8 +48,8 @@ OUTPUT_DIR = "results/lineout_am"
 def _detect_devices() -> tuple:
     """Return (fm1_usb_idx, fm1_lineout_idx) via name-based lookup.
 
-    FM-1 USB:   FM-1 Audio via WDM-KS (digital)
-    FM-1 Line Out: Realtek Line In via WDM-KS (analog capture of FM-1 output)
+    FM-1 USB:   FM-1 Audio (digital)
+    FM-1 Line Out: PC Line-In via find_lineout_device (excludes mic, prefers WDM-KS)
     """
     fm1 = find_input_device("FM-1", host_api="WDM-KS", prefer_channel_count=2)
     if fm1 is None:
@@ -57,11 +57,9 @@ def _detect_devices() -> tuple:
     if fm1 is None:
         raise RuntimeError("FM-1 audio input not found (WDM-KS)")
 
-    line = find_input_device("Line", host_api="WDM-KS", prefer_channel_count=2)
+    line = find_lineout_device()
     if line is None:
-        line = find_input_device("Realtek", host_api="WDM-KS", prefer_channel_count=2)
-    if line is None:
-        raise RuntimeError("FM-1 Line Out capture device not found (WDM-KS)")
+        raise RuntimeError("FM-1 Line Out capture device not found (PC Line In)")
 
     print(f"Detected: FM-1 USB    idx={fm1.index} [{fm1.name}]")
     print(f"Detected: FM-1 LineOut idx={line.index} [{line.name}]")
