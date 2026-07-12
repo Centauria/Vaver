@@ -215,12 +215,18 @@ def find_onset(mono, sr=SR):
     noise_floor = max(noise_floor, 1e-10)
 
     threshold = noise_floor * 20
-    above = np.where(env > threshold)[0]
-    if len(above) == 0:
+    above = env > threshold
+    if not above.any():
         return 0, noise_floor
 
-    onset_idx = above[0]
-    onset_idx = max(0, onset_idx - int(0.002 * sr))
+    min_hold = int(0.05 * sr)
+    idx = np.where(above)[0]
+    for c in idx:
+        if c + min_hold <= len(above) and above[c:c + min_hold].all():
+            onset_idx = max(0, c - int(0.002 * sr))
+            return int(onset_idx), noise_floor
+    # Fallback: first above-threshold sample
+    onset_idx = max(0, int(idx[0]) - int(0.002 * sr))
     return int(onset_idx), noise_floor
 
 
@@ -314,13 +320,42 @@ def measure_half_life(frames, target_amplitude=None, sr=SR):
 def measure_release_t10_t50(frames, note_off_time, sr=SR):
     """Measure release T10 and T50 from note-off.
 
-    Returns dict: t10_ms, t50_ms, sustain_level
+    Note-off is detected from the envelope's release knee (first sample after
+    the attack where the level drops below the held plateau), instead of being
+    inferred as ``onset + constant``. Inferring note-off from onset is
+    unreliable because find_onset latency varies between recordings, which
+    makes medium-fast releases appear instant (T10=0).
+
+    Returns dict: t10_ms, t50_ms, sustain
     """
     mono = to_mono_f64(frames)
     env = rms_envelope(mono, window_ms=1.0, sr=sr)
     onset, _ = find_onset(mono, sr)
 
-    note_off_sample = onset + int((0.05 + note_off_time) * sr)
+    # Held plateau level (attack is fast, so sample well after onset).
+    p0 = onset + int(0.05 * sr)
+    p1 = onset + int(max(0.2, note_off_time - 0.1) * sr)
+    if p1 <= p0:
+        p1 = onset + int(0.5 * sr)
+    plateau = float(np.median(env[p0:p1]))
+
+    if plateau < 1e-8:
+        return {"t10_ms": None, "t50_ms": None, "sustain": plateau}
+
+    # Detect the release knee: first sample after the attack where the
+    # envelope drops below 90% of the plateau and keeps dropping.
+    base = onset + int(0.1 * sr)
+    tail = env[base:]
+    drop = np.where(tail < 0.9 * plateau)[0]
+    if len(drop) > 0:
+        knee = base + int(drop[0])
+        confirm = env[knee: knee + int(0.02 * sr)]
+        if len(confirm) == 0 or np.mean(confirm) < 0.9 * plateau:
+            note_off_sample = knee
+        else:
+            note_off_sample = onset + int((0.05 + note_off_time) * sr)
+    else:
+        note_off_sample = onset + int((0.05 + note_off_time) * sr)
 
     # Sustain reference: mean envelope in 100ms before note-off
     ref_start = max(0, note_off_sample - int(0.1 * sr))

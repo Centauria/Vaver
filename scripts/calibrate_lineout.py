@@ -49,14 +49,16 @@ _MidiPort = None
 
 
 def _init_hw():
-    global _AudioCapture, _find_input_device, _MidiPort
+    global _AudioCapture, _find_input_device, _find_lineout_device, _MidiPort
     if _AudioCapture is None:
         from vaver.audio.capture import AudioCapture as AC
         from vaver.audio.device import find_input_device as fid
+        from vaver.audio.device import find_lineout_device as flod
         from vaver.midi.port import MidiPort as MP
 
         _AudioCapture = AC
         _find_input_device = fid
+        _find_lineout_device = flod
         _MidiPort = MP
 
 
@@ -198,41 +200,67 @@ def rms_envelope(mono, window_ms=1.0, sr=SR):
 
 
 def find_onset(mono, sr=SR):
-    """Find absolute onset sample using RMS envelope + noise floor."""
+    """Find absolute onset sample using RMS envelope + noise floor.
+
+    The first above-threshold sample is ignored unless it leads to a sustained
+    signal (a hold of >= 50 ms). This prevents a short pre-note noise blip from
+    being mistaken for note onset, which otherwise places the attack/decay
+    measurement at the wrong point and makes fast settings look broken.
+    """
     env = rms_envelope(mono, window_ms=1.0, sr=sr)
     noise_seg = env[:int(0.05 * sr)]
     noise_floor = float(np.percentile(noise_seg, 95)) if len(noise_seg) > 0 else 1e-8
     noise_floor = max(noise_floor, 1e-10)
 
     threshold = noise_floor * 20
-    above = np.where(env > threshold)[0]
-    if len(above) == 0:
+    above = env > threshold
+    if not above.any():
         return 0, noise_floor
 
-    onset_idx = above[0]
-    onset_idx = max(0, onset_idx - int(0.002 * sr))
+    min_hold = int(0.05 * sr)
+    idx = np.where(above)[0]
+    for c in idx:
+        if c + min_hold <= len(above) and above[c:c + min_hold].all():
+            onset_idx = max(0, c - int(0.002 * sr))
+            return int(onset_idx), noise_floor
+    # Fallback: first above-threshold sample
+    onset_idx = max(0, int(idx[0]) - int(0.002 * sr))
     return int(onset_idx), noise_floor
 
 
 def measure_attack(frames, sr=SR):
-    """Measure 10-90% rise time from onset to peak."""
+    """Measure 10-90% rise time from onset to peak.
+
+    Uses Hilbert envelope of bandpass-filtered signal instead of the old
+    RMS envelope. The RMS window (0.5 ms) smears fast attacks and biases
+    slow-attack measurements by including noise-floor transitions.
+    """
     mono = to_mono_f64(frames)
     onset, noise = find_onset(mono, sr)
-    env = rms_envelope(mono, window_ms=0.5, sr=sr)
 
-    search_end = min(len(env), onset + int(0.8 * len(frames) / sr * sr))
-    if search_end <= onset:
+    # Hilbert envelope via bandpass filtering (carrier = 2093 Hz for 128 SINE)
+    from scipy.signal import hilbert, butter, sosfilt
+    NYQ = sr / 2.0
+    SOS = butter(4, [max(1.0, 2093-1000)/NYQ, min(NYQ-1.0, 2093+1000)/NYQ],
+                 btype='band', output='sos')
+    env = np.abs(hilbert(sosfilt(SOS, mono)))
+
+    if onset >= len(env):
         return {"rise_ms": None, "peak": 0.0, "onset": onset,
                 "reached_steady": False, "noise": noise}
 
-    seg = env[onset:search_end]
-    peak_idx = int(np.argmax(seg))
-    peak = float(seg[peak_idx])
+    # Find first significant peak in the attack region (not the hold).
+    # For slow attacks (long recordings), restrict to early portion to avoid
+    # picking noise spikes in the sustained hold phase.
+    search_end = min(len(env), max(onset + int(0.5 * sr), int(0.3 * len(env))))
+    peak = float(env[onset:search_end].max())
+    peak_idx = int(np.argmax(env[onset:search_end])) + onset
 
     if peak < noise * 10:
         return {"rise_ms": None, "peak": peak, "onset": onset,
                 "reached_steady": False, "noise": noise}
 
+    # Check steady state: tail RMS
     tail_start = max(onset, len(env) - int(0.5 * sr))
     if tail_start < len(env):
         tail_rms = float(np.mean(env[tail_start:]))
@@ -240,6 +268,8 @@ def measure_attack(frames, sr=SR):
     else:
         reached_steady = False
 
+    # Find 10% and 90% of peak in the Hilbert envelope
+    seg = env[onset:]
     t10 = np.where(seg > peak * 0.1)[0]
     t90 = np.where(seg > peak * 0.9)[0]
     if len(t10) == 0 or len(t90) == 0:
@@ -286,21 +316,45 @@ def measure_half_life(frames, target_amplitude=None, sr=SR):
 
 
 def measure_release_t10_t50(frames, note_off_time, sr=SR):
-    """Measure release T10 and T50 from note-off."""
+    """Measure release T10 and T50 from note-off.
+
+    Note-off is detected from the envelope's release knee (first sample after
+    the attack where the level drops below the held plateau), instead of being
+    inferred as ``onset + constant``. Inferring note-off from onset is
+    unreliable because find_onset latency varies between recordings, which makes
+    medium-fast releases appear instant (T10=0) on the new PC.
+    """
     mono = to_mono_f64(frames)
     env = rms_envelope(mono, window_ms=1.0, sr=sr)
     onset, _ = find_onset(mono, sr)
 
-    note_off_sample = onset + int((0.05 + note_off_time) * sr)
+    # Held plateau level (attack is fast, so sample well after onset).
+    p0 = onset + int(0.05 * sr)
+    p1 = onset + int(max(0.2, note_off_time - 0.1) * sr)
+    if p1 <= p0:
+        p1 = onset + int(0.5 * sr)
+    plateau = float(np.median(env[p0:p1]))
 
-    ref_start = max(0, note_off_sample - int(0.1 * sr))
-    ref_end = max(ref_start + 1, note_off_sample)
-    sustain = float(np.mean(env[ref_start:ref_end]))
+    if plateau < 1e-8:
+        return {"t10_ms": None, "t50_ms": None, "sustain": plateau}
 
-    if sustain < 1e-8:
-        return {"t10_ms": None, "t50_ms": None, "sustain": sustain}
+    # Detect the release knee: first sample after the attack where the
+    # envelope drops below 90% of the plateau and keeps dropping.
+    base = onset + int(0.1 * sr)
+    tail = env[base:]
+    drop = np.where(tail < 0.9 * plateau)[0]
+    if len(drop) > 0:
+        knee = base + int(drop[0])
+        confirm = env[knee: knee + int(0.02 * sr)]
+        if len(confirm) == 0 or np.mean(confirm) < 0.9 * plateau:
+            note_off_sample = knee
+        else:
+            note_off_sample = onset + int((0.05 + note_off_time) * sr)
+    else:
+        note_off_sample = onset + int((0.05 + note_off_time) * sr)
 
-    search_start = note_off_sample + int(0.005 * sr)
+    sustain = plateau
+    search_start = note_off_sample
     seg = env[search_start:]
 
     t10 = np.where(seg < sustain * 0.1)[0]
@@ -502,7 +556,7 @@ def phase_r1(midi, cap, dry_run=False):
 
     Config: R1=X, L1=99, R2=0, L2=99, R3=0, L3=99, R4=0, L4=0, OL=99
     """
-    r1_vals = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80, 90, 99]
+    r1_vals = [0,5,10,15,20,25,30,32,34,36,38,40,42,45,48,50,52,55,58,60,65,67,70,75,77,80,85,90,99]
 
     if dry_run:
         print(f"Phase r1: {len(r1_vals)} values: {r1_vals}")
@@ -1175,15 +1229,13 @@ def parse_args():
 
 
 def detect_lineout_device():
-    """Detect Realtek Line In device for FM-1 Line Out capture."""
+    """Detect the PC Line-In device used to capture FM-1's analog Line Out."""
     _init_hw()
-    line = _find_input_device("Line", host_api="WDM-KS", prefer_channel_count=2)
-    if line is None:
-        line = _find_input_device("Realtek", host_api="WDM-KS", prefer_channel_count=2)
+    line = _find_lineout_device()
     if line is None:
         raise RuntimeError(
             "FM-1 Line Out capture device not found.\n"
-            "Expected: Realtek Line In via WDM-KS.\n"
+            "Expected: PC Line In (via WDM-KS if available).\n"
             "Check: FM-1 Line Out → 3.5mm cable → PC Line In (blue jack)"
         )
     print(f"Detected Line Out capture device: idx={line.index} [{line.name}]")
