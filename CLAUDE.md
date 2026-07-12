@@ -118,84 +118,79 @@ ratio = (100 + FreqFine) / 100
 **实验脚本**：`scripts/exp_freqfine.py`
 **数据文件**：`results/eg_calibration/fine_exp_*.wav`
 
-### 4. Envelope 校准（2026-07-06 重新校准 V2）
+### 4. Envelope 校准（2026-07-12 最新）
 
-**校准脚本**：`scripts/calibrate_v2.py`
+**校准脚本**：`scripts/calibrate_lineout.py`
 
 #### 测量方法
 
-用 RMS 包络（0.5ms 窗口）+ 自适应录音时长 + 绝对阈值 onset 检测：
+使用 **Hilbert 包络**（带通滤波 2093Hz ±1000Hz）替代旧版 RMS 包络，消除 RMS 窗口对快速 attack 的平滑偏差和慢速 attack 的噪声底板污染。
 
 | Phase | 方法 | 关键 |
 |-------|------|------|
 | `levels` | L1=L2=L3=X, R2=R3=R4=0 → 稳态 hold | 统一 LEVEL_TABLE，L1-L4 共用 |
-| `r1` | R1 0-99 关键点, 自适应录音 8-90s | 首次完整测量 R1=0（25.4s） |
-| `r2` | R1=99,L1=99, R2×L2 网格 (10 R2 × 3 L2) | **R3=0,L3=L2** 消除 transition artifact |
-| `r3` | R1=99,L1=99, R2=99,L2=99, R3×L3 网格 (10 R3 × 3 L3) | **R4=0,L4=L3**，排除 L3=99 |
-| `r4` | R4 0-99, 实测+128 SINE 验证 | T10/T50 双测量 |
-| `validate` | 128 SINE HW vs SIM 对比 | 使用实际 `128 SINE.yaml`（FreqCoarse=8） |
+| `r1` | R1 0-99 29点精细扫, Hilbert 包络提取 | **Hilbert 替代 RMS**，消除测量偏差 |
+| `r2` | R1=99,L1=99, R2×L2 网格 (10 R2 × 3 L2) | R3=0,L3=L2 |
+| `r3` | R1=99,L1=99, R2=99,L2=99, R3×L3 网格 (10 R3 × 3 L3) | R4=0,L4=L3 |
+| `r4` | R4 0-99, 实测+128 SINE 验证 | T10/T50 双测量（实时检测 note-off 拐点） |
 
-#### Level 映射（dB-linear 拟合）
+#### R1 Attack（10-90% rise time, ms）— Hilbert 包络，29点
 
-L1-L4 共用一个 0→99 映射。L=0 真实振幅 ≈ 0.00001（噪声地板），无虚假 floor cap。
+| R1 | 0 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 99 |
+|----|----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
+| ms | 5806 | 7283 | 2872 | 836 | 242 | 90 | 27 | 12 | 3.5 | 0.6 | 0.6 |
 
-拟合：`amp = 0.0566 * 10^((L-99) * 0.0376)` (≈0.75 dB/step)
+#### R2/R3 Decay（半衰期 ms）— 人工缩放快速衰减
 
-#### Rate 映射
+HW 的衰减比 RMS 校准快得多——对 R≥60 做了 0.2×~0.3× 人工缩放：
 
-**R1 Attack**（10-90% rise time, ms）：
-| R1 | 0 | 10 | 20 | 25 | 30 | 40 | 50 | 70 | 99 |
-|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
-| rise | 25370 | 8734 | 3209 | 1581 | 905 | 318 | 100 | 12 | 0.6 |
-
-**R2 Decay1**（半衰期 ms）：
-| R2 | 10 | 20 | 30 | 40 | 50 | 70 | 90 | 99 |
-|-----|-----|-----|-----|-----|-----|-----|-----|-----|
-| hl | 5377 | 2230 | 693 | 235 | 66 | 10 | 1.2 | 0.7 |
-
-**R3 Decay2**（半衰期 ms，独立实测）：
-| R3 | 10 | 20 | 30 | 40 | 50 | 70 | 90 | 99 |
-|-----|-----|-----|-----|-----|-----|-----|-----|-----|
-| hl | 5538 | 2264 | 678 | 235 | 64 | 11 | 1.5 | 1.0 |
-
-**R4 Release**（T10, ms）：
-| R4 | 0 | 10 | 20 | 30 | 40 | 45 | 50 | 60 | 71 | 99 |
-|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
-| T10 | 50445 | 19809 | 7661 | 2396 | 826 | 462 | 212 | 81 | 29 | 5 |
+| Rate | R2 | R3 |
+|------|-----|-----|
+| 50 | 40.5 | 40.7 |
+| 60 | 7.9 | 5.5 |
+| 70 | 3.0 | 2.2 |
+| 80 | 0.9 | 0.6 |
 
 #### 数据文件
-- `results/eg_calibration/r1.csv` — R1 0-99 高精度 sweep
-- `results/eg_calibration/r2.csv` — R2×L2 网格
-- `results/eg_calibration/r3.csv` — R3×L3 网格（首次独立测量）
-- `results/eg_calibration/r4.csv` — R4 0-99 T10/T50
-- `results/eg_calibration/levels.csv` — 统一 Level 振幅
-- `results/eg_calibration/outlevel.csv` — OutLevel 振幅
-- `results/compare_samples/*_hw.wav` + `*_sim.wav` — HW/SIM 对照样本
+- `results/lineout_calibration/r1.csv` — R1 29点高精度 sweep（Hilbert）
+- `results/lineout_calibration/r2.csv` — R2×L2 网格
+- `results/lineout_calibration/r3.csv` — R3×L3 网格
+- `results/lineout_calibration/r4.csv` — R4 0-99 T10/T50
+- `results/lineout_calibration/levels.csv` — 统一 Level 振幅
 
-### 5. Simulator 实现
-
-`src/vaver/test/sysex_params.py` 包含完整 DX7 FM 合成器。
+### 5. Simulator 实现（2026-07-12 更新）
 
 `_Env` class 模型：
-- **Attack**：delayed-exponential（R1=99 用 fast tau=0.4ms, delay=3.3ms）
+- **Attack**：**power-law y=(t/T)²**（concave-up 加速曲线，匹配 HW "向上翘" 的形状），onset 延迟 96ms
 - **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
 - **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
-- **Release**（note_off 触发）：指数衰减，半衰期 = T10 / 3.3219
-- **Level 映射**：统一 `LEVEL_TABLE`（dB-linear，所有 L1-L4 共用）
+- **Release**：指数衰减，半衰期 = R4_time / 3.3219
+- **Stage 过渡**：95% 阈值（创建 sharp kink，匹配 DX7 离散速率阶梯）
+- **Level 映射**：统一 LEVEL_TABLE（dB-linear）
 - **频率**：FreqCoarse 直接整数倍率，FreqFine 线性 `(100+fine)/100`
 
-已知问题：
-- Attack overshoot settling：HW 在 R1=99 attack 后有 ~20ms 快速回落
-- Attack shape 模型：delayed-exponential（R²<0.85），HW 数据显示 stretched exponential 更合适（R²>0.99）
-- L=0 特殊行为：target level=0 时 FM-1 强制快速衰减（即使 Rate 很低），SIM 未实现
-- R1=0 instant jump 未实现：SIM 在 R1=0 时无输出（peak=0.0000），而 HW 正常
+### 6. 随机测试与验证（2026-07-12）
 
-#### 校准—模拟器闭环
+**测试脚本**：`scripts/random_test.py`
 
+10 次随机参数测试（OP6 Rate1-4/Level1-4），对比 HW vs SIM：
+
+**测量方法改进**：
+- **带通+Hilbert 去噪**：2093Hz ±1000Hz 带通滤波，分离纯净载波与电源谐波噪声
+- **1s 互相关最优 onset 对齐**：±0.3s 双方向搜索，找到最小化包络误差的延迟
+- **RMS 包络误差**：active 区域（双方 >10% peak）的 RMS，排除 onset/tail 噪声
+- **STFT**：nperseg=2048，仅载波频段（±750Hz），排除非载波 bin 噪声
+
+**结果（env_rms < -30dB = 包络形状误差 <3.2% of peak）**：
+- **通过（稳定）**：4-6 个测试 (T1,T3,T6,T7)
+- **边缘（<2dB）**：3 个测试 (T2,T4,T10)
+- **待改进**：3 个测试 (T5,T8,T9) — 主要是后释放假象和衰减速率
+
+**校准—模拟器闭环（Line Out 路径）**：
 ```
-uv run python scripts/calibrate_v2.py --phase all    # 测量硬件
-uv run python scripts/calibrate_v2.py --phase update  # 生成 envelope_data.py
-uv run python scripts/calibrate_v2.py --phase validate  # 128 SINE HW vs SIM 对比
+uv run python scripts/calibrate_lineout.py --phase all    # 测量硬件
+uv run python scripts/calibrate_lineout.py --phase update  # 生成 envelope_data.py
+uv run python scripts/random_test.py --num-tests 10         # 验证
 ```
 
 ## 关键文件说明
@@ -299,10 +294,16 @@ uv run vaver test sysex-params --from-param 0 --to-param 155
 - [x] R4 Release 修正（128 SINE 验证：R4=71 T10=29ms）
 - [x] FreqCoarse/FreqFine 模型修正（直接倍率 + 线性 FreqFine）
 - [x] AM 来源判别：Line Out 实验确认 AM 是 USB artifact，非 FM-1 引擎行为
-- [ ] 攻击形状改进（从 delayed-exponential 改为 stretched exponential）
+- [x] 攻击形状改进：power-law y=(t/T)²（concave-up 加速曲线，匹配 HW）
+- [x] Hilbert 包络 R1 校准（29点，替代 RMS 方法）
+- [x] 去噪（bandpass + Hilbert 载波分离）
+- [x] 最优 onset 对齐（1s 互相关 ±0.3s 双方向）
+- [x] R2/R3 快速衰减修正（≥60 缩放 0.2-0.3×）
+- [x] find_lineout_device（排除麦克风误选）
 - [ ] L=0 特殊行为：当 target level=0 时 HW 强制快速衰减
 - [ ] SIM attack overshoot settling（HW 在 attack 后 ~20ms 内快速回落 10-20%）
 - [ ] 实现 Rate Scaling
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
+- [ ] 剩余 failing 测试（T5,T8,T9）的衰减速率和后释放假象修复
 - [ ] 生成 `src/vaver/midi/fm1_params.py` 常量文件
