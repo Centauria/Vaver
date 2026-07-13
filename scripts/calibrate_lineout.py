@@ -49,16 +49,14 @@ _MidiPort = None
 
 
 def _init_hw():
-    global _AudioCapture, _find_input_device, _find_lineout_device, _MidiPort
+    global _AudioCapture, _find_input_device, _MidiPort
     if _AudioCapture is None:
         from vaver.audio.capture import AudioCapture as AC
         from vaver.audio.device import find_input_device as fid
-        from vaver.audio.device import find_lineout_device as flod
         from vaver.midi.port import MidiPort as MP
 
         _AudioCapture = AC
         _find_input_device = fid
-        _find_lineout_device = flod
         _MidiPort = MP
 
 
@@ -161,6 +159,9 @@ def send_params(midi, params, delay=0.35):
 def record(midi, cap, duration, note_off_time=None):
     """Record audio. Returns int16 numpy array (stereo)."""
     cap.start()
+    # Flush driver-level buffer residual from previous recording
+    time.sleep(0.05)
+    cap.flush()
     time.sleep(0.05)
     _midi_retry(midi.send_note_on, NOTE, VELOCITY)
 
@@ -287,10 +288,23 @@ def measure_attack(frames, sr=SR):
 
 
 def measure_half_life(frames, target_amplitude=None, sr=SR):
-    """Measure exponential half-life from peak to (peak+target)/2."""
+    """Measure pure-exponential half-life: time from peak to peak*0.5.
+
+    Uses Hilbert envelope of bandpass-filtered signal for consistency
+    with random_test.py comparison method.
+
+    The half-life is defined as the time for the envelope to decay from
+    its peak to 50% of peak (pure exponential toward 0). This is independent
+    of the target level and the audio capture path gain.
+    """
+    from scipy.signal import hilbert, butter, sosfilt
     mono = to_mono_f64(frames)
+    NYQ = sr / 2.0
+    SOS = butter(4, [max(1.0, 2093-1000)/NYQ, min(NYQ-1.0, 2093+1000)/NYQ],
+                 btype='band', output='sos')
+    env_hilbert = np.abs(hilbert(sosfilt(SOS, mono)))
     onset, _ = find_onset(mono, sr)
-    env = rms_envelope(mono, window_ms=0.5, sr=sr)
+    env = env_hilbert
 
     peak_end = min(len(env), onset + int(0.3 * sr))
     if peak_end <= onset:
@@ -302,10 +316,8 @@ def measure_half_life(frames, target_amplitude=None, sr=SR):
     if peak_val < 1e-8:
         return None
 
-    if target_amplitude is not None:
-        midpoint = target_amplitude + (peak_val - target_amplitude) * 0.5
-    else:
-        midpoint = peak_val * 0.5
+    # Pure exponential: half-life = time from peak to peak*0.5
+    midpoint = peak_val * 0.5
 
     seg = env[peak_idx:]
     below = np.where(seg < midpoint)[0]
@@ -366,14 +378,19 @@ def measure_release_t10_t50(frames, note_off_time, sr=SR):
     return result
 
 
-def steady_state_rms(frames, start_s=1.0, sr=SR):
-    """Measure RMS in steady-state window. Returns scalar."""
+def steady_state_hilbert(frames, start_s=1.0, sr=SR):
+    """Measure Hilbert envelope median in steady-state window."""
+    from scipy.signal import hilbert, butter, sosfilt
     mono = to_mono_f64(frames)
+    NYQ = sr / 2.0
+    SOS = butter(4, [max(1.0, 2093-1000)/NYQ, min(NYQ-1.0, 2093+1000)/NYQ],
+                 btype='band', output='sos')
+    env = np.abs(hilbert(sosfilt(SOS, mono)))
     a = int(start_s * sr)
-    b = min(len(mono), int((start_s + 0.3) * sr))
+    b = min(len(env), int((start_s + 0.5) * sr))
     if b <= a:
         return 0.0
-    return float(np.sqrt(np.mean(mono[a:b] ** 2)))
+    return float(np.median(env[a:b]))
 
 
 def peak_amplitude(frames):
@@ -539,7 +556,7 @@ def phase_levels(midi, cap, dry_run=False):
             _P["ol"]: 99,
         })
         frames = record(midi, cap, duration=REC_DURATION["level"])
-        rms = steady_state_rms(frames, start_s=0.5)
+        rms = steady_state_hilbert(frames, start_s=0.5)
         peak = peak_amplitude(frames)
         save_wav(cap, frames, f"level_{lv:02d}.wav")
         results.append({"level": lv, "rms": f"{rms:.8f}", "peak": f"{peak:.8f}"})
@@ -1224,22 +1241,32 @@ def parse_args():
                    choices=ALL_PHASES + ["all"],
                    help="Phase to run")
     p.add_argument("--midi-device", "-m", default=None)
+    p.add_argument("--audio-device", "-a", default="Rubix",
+                   help="Audio input device name pattern (default: Rubix)")
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args()
 
 
-def detect_lineout_device():
-    """Detect the PC Line-In device used to capture FM-1's analog Line Out."""
+def detect_lineout_device(audio_pattern: str = "Rubix"):
+    """Find the audio input device for FM-1 capture.
+
+    Uses name-based matching. Tries the given pattern, then fallbacks.
+    """
     _init_hw()
-    line = _find_lineout_device()
-    if line is None:
+    dev = _find_input_device(audio_pattern)
+    if dev is None:
+        dev = _find_input_device("Rubix")
+    if dev is None:
+        dev = _find_input_device("FM-1")
+    if dev is None:
+        dev = _find_input_device("Realtek")
+    if dev is None:
         raise RuntimeError(
-            "FM-1 Line Out capture device not found.\n"
-            "Expected: PC Line In (via WDM-KS if available).\n"
-            "Check: FM-1 Line Out → 3.5mm cable → PC Line In (blue jack)"
+            f"Audio input matching '{audio_pattern}' not found.\n"
+            "Use --audio-device to specify an alternative pattern."
         )
-    print(f"Detected Line Out capture device: idx={line.index} [{line.name}]")
-    return line.index
+    print(f"Audio input: idx={dev.index} [{dev.name}]")
+    return dev.index
 
 
 def main():
@@ -1270,7 +1297,7 @@ def main():
 
     # Hardware setup
     _init_hw()
-    audio_dev = detect_lineout_device()
+    audio_dev = detect_lineout_device(args.audio_device)
 
     cap = _AudioCapture(
         device_index=audio_dev, sample_rate=SR, channels=2, dtype="int16"

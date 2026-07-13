@@ -84,6 +84,9 @@ def send_params(midi, params, delay=0.35):
 
 def record(midi, cap, duration, note_off_time=None):
     cap.start()
+    # Flush driver-level buffer residual from previous recording
+    time.sleep(0.05)
+    cap.flush()
     time.sleep(0.05)
     _midi_retry(midi.send_note_on, NOTE, VELOCITY)
 
@@ -276,12 +279,13 @@ def compare_envelopes(hw_env, sim_env, sr, debug=False, onset_shift=None):
     active_mask = (hw_a > peak * 0.10) & (sim_a > peak * 0.10)
     if np.any(active_mask):
         max_abs_diff = float(np.max(np.abs(hw_a[active_mask] - sim_a[active_mask])))
+        rms_err = float(np.sqrt(np.mean((hw_a[active_mask] - sim_a[active_mask])**2)))
+        env_rms_db = 20 * np.log10(max(rms_err / peak, 1e-20))
+        env_max_db = 20 * np.log10(max(max_abs_diff / peak, 1e-20))
     else:
         max_abs_diff = 0.0
-    # RMS error (robust to onset outliers) vs max error
-    rms_err = float(np.sqrt(np.mean((hw_a[active_mask] - sim_a[active_mask])**2)))
-    env_rms_db = 20 * np.log10(max(rms_err / peak, 1e-20))
-    env_max_db = 20 * np.log10(max(max_abs_diff / peak, 1e-20))
+        env_rms_db = -200.0
+        env_max_db = -200.0
 
     if debug:
         for frac in [0.05, 0.1, 0.2, 0.5, 0.8]:
@@ -438,23 +442,13 @@ def run_single_test(midi, cap, base_voice, test_idx, test_params):
     wavfile.write(hw_filt_path, SR, (hw_filt * 32767).astype(np.int16))
     wavfile.write(sim_filt_path, SR, (sim_filt * 32767).astype(np.int16))
 
-    # ---- Per-test optimal onset alignment ----
-    # Cross-correlate denoised envelopes (first 2s, both directions)
-    # to find the onset shift that minimizes HW-SIM shape difference.
-    # Uses first 2s (not full signal) to avoid matching on decay/sustain.
+    # ---- Fixed-onset alignment ----
+    # HW recording starts at t=0, MIDI note_on at t=0.05s (from record() function).
+    # SIM renders from t=0 with note_on at t=0.
+    # Trim HW's pre-roll (0.05s) so both note_on times align at t=0.
     ml = min(len(hw_env), len(sim_env))
-    search_len = min(ml, int(1.0 * SR))
-    max_lag = int(0.3 * SR)
-    hw_cc = np.fft.rfft(hw_env[:search_len], n=2 * search_len)
-    sim_cc = np.fft.rfft(sim_env[:search_len], n=2 * search_len)
-    xcorr = np.fft.irfft(hw_cc * np.conj(sim_cc), n=2 * search_len)
-    pos = float(np.max(xcorr[:max_lag]))
-    neg = float(np.max(xcorr[-max_lag:]))
-    if pos >= neg:
-        onset_shift = int(np.argmax(xcorr[:max_lag]))
-    else:
-        onset_shift = -(max_lag - int(np.argmax(xcorr[-max_lag:])))
-    print(f"    Optimal onset shift: {onset_shift} samples ({onset_shift/SR*1000:.1f}ms)")
+    onset_shift = -int(0.05 * SR)
+    print(f"    Onset shift: {onset_shift} samples ({onset_shift/SR*1000:.1f}ms)")
 
     # Apply shift to SIM filtered signal for STFT comparison
     if onset_shift > 0:
@@ -499,6 +493,8 @@ def main():
     parser.add_argument("--num-tests", type=int, default=10, help="Number of random tests")
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
     parser.add_argument("--midi-device", "-m", default=None)
+    parser.add_argument("--audio-device", "-a", default="Rubix",
+                        help="Audio input device name pattern (default: FM-1 Audio)")
     args = parser.parse_args()
 
     if args.seed is not None:
@@ -508,11 +504,16 @@ def main():
 
     base_voice = load_base_voice()
 
-    fm1_in = find_input_device("Line", host_api="WDM-KS", prefer_channel_count=2)
+    fm1_in = find_input_device(args.audio_device)
     if fm1_in is None:
-        fm1_in = find_input_device("Realtek", host_api="WDM-KS", prefer_channel_count=2)
+        fm1_in = find_input_device("Rubix")
     if fm1_in is None:
-        raise RuntimeError("Line Out capture device not found (WDM-KS)")
+        fm1_in = find_input_device("FM-1")
+    if fm1_in is None:
+        raise RuntimeError(
+            f"Audio input matching '{args.audio_device}' not found.\n"
+            "Available inputs listed by: uv run vaver list-devices"
+        )
 
     print(f"Audio device: idx={fm1_in.index} [{fm1_in.name}]")
     cap = AudioCapture(device_index=fm1_in.index, sample_rate=SR, channels=2, dtype="int16")
