@@ -4,7 +4,9 @@
 
 Vaver 是一个用于校准和测试 **M-VAVE FM-1** 硬件 FM 合成器的 Python 工具包。FM-1 是一款低预算 DX7 风格合成器，通过 MIDI SysEx 可编程。
 
-**最终目标**：精准测定 FM-1 合成器的包络特性（Level → amplitude, Rate → time）并在模拟器中实现。
+**最终目标**：完美复刻 FM-1 硬件合成器（音频输出与 FM-1 不可区分）。
+
+**现阶段目标**：精准测定 FM-1 合成器的包络特性（Level → amplitude, Rate → time）并在模拟器中实现。
 
 项目阶段：
 
@@ -134,22 +136,22 @@ ratio = (100 + FreqFine) / 100
 | `r3` | R1=99,L1=99, R2=99,L2=99, R3×L3 网格 (10 R3 × 3 L3) | R4=0,L4=L3 |
 | `r4` | R4 0-99, 实测+128 SINE 验证 | T10/T50 双测量（实时检测 note-off 拐点） |
 
-#### R1 Attack（10-90% rise time, ms）— Hilbert 包络，29点
+#### R1 Attack（10-90% rise time, ms）— Hilbert 包络，Rubix22
 
 | R1 | 0 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 99 |
 |----|----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
-| ms | 5806 | 7283 | 2872 | 836 | 242 | 90 | 27 | 12 | 3.5 | 0.6 | 0.6 |
+| ms | 2542 | 6099 | 2251 | 750 | 202 | 84 | 32 | 12 | 3.5 | 0.6 | 0.6 |
 
-#### R2/R3 Decay（半衰期 ms）— 人工缩放快速衰减
+#### R2/R3 Decay（半衰期 ms，纯指数 toward 0 定义）— Rubix22 Hilbert 校准
 
-HW 的衰减比 RMS 校准快得多——对 R≥60 做了 0.2×~0.3× 人工缩放：
+半衰期 = 从 peak 衰减到 peak*50% 的时间（不依赖 target level，路径无关）：
 
 | Rate | R2 | R3 |
 |------|-----|-----|
-| 50 | 40.5 | 40.7 |
-| 60 | 7.9 | 5.5 |
-| 70 | 3.0 | 2.2 |
-| 80 | 0.9 | 0.6 |
+| 50 | 82 | 83 |
+| 60 | 27 | 28 |
+| 70 | 10 | 11 |
+| 80 | 2.9 | 3.9 |
 
 #### 数据文件
 - `results/lineout_calibration/r1.csv` — R1 29点高精度 sweep（Hilbert）
@@ -158,16 +160,18 @@ HW 的衰减比 RMS 校准快得多——对 R≥60 做了 0.2×~0.3× 人工缩
 - `results/lineout_calibration/r4.csv` — R4 0-99 T10/T50
 - `results/lineout_calibration/levels.csv` — 统一 Level 振幅
 
-### 5. Simulator 实现（2026-07-12 更新）
+### 5. Simulator 实现（2026-07-13 更新）
 
 `_Env` class 模型：
-- **Attack**：**power-law y=(t/T)²**（concave-up 加速曲线，匹配 HW "向上翘" 的形状），onset 延迟 96ms
-- **Decay1/Decay2**：指数衰减，半衰期 = R2_TIME_TABLE / R3_TIME_TABLE
+- **Attack**：**power-law y=(t/T)²**（concave-up 加速曲线，匹配 HW "向上翘" 的形状），onset 延迟 0ms
+- **Decay1/Decay2**：**纯指数衰减 toward 0**（`level *= decay_factor`），到达 target level 时截断。半衰期 = R2_TIME_TABLE / R3_TIME_TABLE。HW 在对数振幅 vs 时间图上为直线，纯指数衰减正确复现此特性。
 - **Sustain**：decay2 完成后 hold 在 L3，直到 note_off
-- **Release**：指数衰减，半衰期 = R4_time / 3.3219
-- **Stage 过渡**：95% 阈值（创建 sharp kink，匹配 DX7 离散速率阶梯）
-- **Level 映射**：统一 LEVEL_TABLE（dB-linear）
+- **Release**：纯指数衰减，半衰期 = R4_time / 3.3219
+- **Stage 过渡**：对称阈值 0.999/1.001（创建 sharp kink，匹配 DX7 离散速率阶梯）
+- **Level 映射**：统一 LEVEL_TABLE（dB-linear），绝对值路径绑定（声卡增益不确定）
 - **频率**：FreqCoarse 直接整数倍率，FreqFine 线性 `(100+fine)/100`
+
+**关键认知**：声卡录音的绝对电平值无法代表 FM-1 实际输出的绝对电平（声卡增益不确定）。Level 表值是路径绑定的，但 random_test 的 hw_peak/sim_peak 归一化消除了这个问题。measure_half_life 不应依赖 target_amplitude（路径污染）。
 
 ### 6. 随机测试与验证（2026-07-12）
 
@@ -300,10 +304,17 @@ uv run vaver test sysex-params --from-param 0 --to-param 155
 - [x] 最优 onset 对齐（1s 互相关 ±0.3s 双方向）
 - [x] R2/R3 快速衰减修正（≥60 缩放 0.2-0.3×）
 - [x] find_lineout_device（排除麦克风误选）
+- [x] filtfilt vs sosfilt 验证（sosfilt 完全够用，cc_lag=0ms）
+- [x] power-law vs 指数衰减验证（指数在所有速率上胜出）
+- [x] 衰减公式改为纯指数 toward 0 + 截断（修复对数振幅曲线弯曲）
+- [x] measure_half_life 不依赖 target（消除路径污染，半衰期路径无关）
+- [x] Rubix22 全表重校准（Level/R1/R2/R3/R4，Hilbert 包络）
+- [x] onset 固定偏移对齐（-0.05s，跳过 HW 预录期）
+- [x] 驱动缓冲区残留修复（record() 增加 flush）
 - [ ] L=0 特殊行为：当 target level=0 时 HW 强制快速衰减
 - [ ] SIM attack overshoot settling（HW 在 attack 后 ~20ms 内快速回落 10-20%）
 - [ ] 实现 Rate Scaling
 - [ ] 完成全 156 参数自动化 sweep
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
-- [ ] 剩余 failing 测试（T5,T8,T9）的衰减速率和后释放假象修复
+- [ ] 低电平测试（L<50）RMS 归一化评分改进
 - [ ] 生成 `src/vaver/midi/fm1_params.py` 常量文件
