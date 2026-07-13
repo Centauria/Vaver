@@ -1119,15 +1119,19 @@ class _Env:
                         self.level = self.target * (progress ** self.attack_power)
             else:
                 # Rising decay (release when L4 > current level)
-                # Use exponential approach: level moves toward target
-                self.level = self.target + (self.level - self.target) * self.decay_factor
-                if self.level >= self.target * 0.95:
+                # Pure exponential growth toward 0, capped at target.
+                # level *= (1/decay_factor) grows toward infinity, but we cap at target.
+                # Equivalent: level = level / decay_factor, capped at target.
+                self.level = self.level / self.decay_factor
+                if self.level >= self.target:
                     self.level = self.target
                     self._advance(self.ix + 1)
         else:
-            # Exponential decay (level > target)
-            self.level = self.target + (self.level - self.target) * self.decay_factor
-            if self.level <= self.target * 1.001 + 1e-8:
+            # Pure exponential decay toward 0, truncated at target.
+            # HW shows straight line in log-amplitude vs time (pure exponential).
+            # Old model (target + (level-target)*df) curved toward target asymptote.
+            self.level = self.level * self.decay_factor
+            if self.level <= self.target:
                 self.level = self.target
                 if self.ix == 2:
                     self.ix = 4  # sustain — hold at L3
@@ -1423,7 +1427,7 @@ SETTLE_TIME = 0.5
 # Latency (MIDI tx + FM-1 internal) from note-on to envelope onset. Measured
 # on the FM-1 Line Out path (~96 ms from onset detection across R1 values). The
 # simulator must include this or fast attacks start ~100x too early vs HW.
-ATTACK_DELAY_MS = 96.0
+ATTACK_DELAY_MS = 0.0
 
 # Stretch exponent for the attack (Weibull / stretched-exponential).
 # analyze_envelope.py fits 4 models to HW attack shapes: stretched_exp wins
