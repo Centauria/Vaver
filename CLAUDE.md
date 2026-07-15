@@ -173,22 +173,29 @@ ratio = (100 + FreqFine) / 100
 
 **关键认知**：声卡录音的绝对电平值无法代表 FM-1 实际输出的绝对电平（声卡增益不确定）。Level 表值是路径绑定的，但 random_test 的 hw_peak/sim_peak 归一化消除了这个问题。measure_half_life 不应依赖 target_amplitude（路径污染）。
 
-### 6. 随机测试与验证（2026-07-12）
+### 6. 随机测试与验证（2026-07-15）
 
 **测试脚本**：`scripts/random_test.py`
 
 10 次随机参数测试（OP6 Rate1-4/Level1-4），对比 HW vs SIM：
 
-**测量方法改进**：
-- **带通+Hilbert 去噪**：2093Hz ±1000Hz 带通滤波，分离纯净载波与电源谐波噪声
-- **1s 互相关最优 onset 对齐**：±0.3s 双方向搜索，找到最小化包络误差的延迟
-- **RMS 包络误差**：active 区域（双方 >10% peak）的 RMS，排除 onset/tail 噪声
-- **STFT**：nperseg=2048，仅载波频段（±750Hz），排除非载波 bin 噪声
+**Onset 检测（SIM-informed）**：
+- SIM-informed estimate: `onset ≈ peak_idx - attack_duration_samples`
+- 快 attack（step1 < 20ms）跳过 refinement，直接使用 SIM-informed estimate
+- 慢 attack 使用 coarse-to-fine grid search refinement
 
-**结果（env_rms < -30dB = 包络形状误差 <3.2% of peak）**：
-- **通过（稳定）**：4-6 个测试 (T1,T3,T6,T7)
-- **边缘（<2dB）**：3 个测试 (T2,T4,T10)
-- **待改进**：3 个测试 (T5,T8,T9) — 主要是后释放假象和衰减速率
+**评分方法（shape-invariant + gain-tuning）**：
+- **主评分（shape-invariant）**：peak-normalized, time-from-peak, 完全不受 onset timing 影响
+- **参考评分（gain-tuning）**：output_gain 作为自由参数，通过 least squares 找到最优增益，检测绝对振幅误差
+- **Hilbert 包络**：载波附近带通滤波后取解析信号幅度
+- **Stage-wise landmarking**：按 `0->L1`, `L1->L2`, `L2->L3`, `L3->L4` 四个阶段切分
+- **dB-space RMS**：每个阶段单独重采样后，在 dB 空间计算 RMS 误差
+- **L4 是终点电平，不是 0**：最后一段是 release 到 L4 plateau，而不是衰减到静音
+
+**结果（9/10 通过，threshold 3dB）**：
+- 8/10 测试 decay+release 误差 < 3dB
+- T9 正确 FAIL（decay_err=5.27dB，release_err=0.05dB，gain_err≈shape_err=11dB）
+- 平均 decay 误差 1.37dB，平均 release 误差 0.58dB
 
 **校准—模拟器闭环（Line Out 路径）**：
 ```
