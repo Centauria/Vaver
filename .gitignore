@@ -35,5 +35,8 @@ results/
 # Temporary scripts and data
 tmp/
 
+# ZCode plugin cache
+.zcode/
+
 # Session handoff (internal notes, not for version control)
 HANDOFF.md
