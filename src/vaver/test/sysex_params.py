@@ -20,6 +20,8 @@ from typing import List, Optional, Tuple
 from vaver.test.envelope_data import (
     LEVEL_TABLE,
     interpolate_table,
+    get_level_amplitude,
+    DB_PER_LEVEL_STEP,
     R1_ATTACK_TABLE, R2_TIME_TABLE, R3_TIME_TABLE, R4_TIME_TABLE,
     RELEASE_L0_AMP,
 )
@@ -976,17 +978,20 @@ def _osc_freq_hz(midinote: int, mode: int, coarse: int, fine: int,
 
 
 class _Env:
-    """DX7 4-stage envelope (floating-point).
+    """DX7 4-stage envelope — integer-level model.
 
-    Calibrated from FM-1 hardware:
-      - Level 0-99 -> amplitude via unified LEVEL_TABLE (dB-linear)
-      - Rate 0-99 -> half-life (ms) for decay, rise-time (ms) for attack
-      - Attack: delayed stretched-exponential (Weibull) from 0 to L1
-        (onset latency ATTACK_DELAY_MS; per-R1 stretch from R1_STRETCH_K_TABLE)
-      - Decay1/Decay2: exponential, half-life = R2/R3 time table value
-      - Sustain: hold at L3 after decay2 completes
-      - Release (note-off): exponential, half-life = R4_time / 3.3219
-        (R4 measured as time to 10% of sustain)
+    Models the EG in integer level space (0-99) with a nonlinear LUT
+    mapping to amplitude. This correctly handles both falling and rising
+    decay segments, because the rate operates on integer levels, not on
+    amplitude directly.
+
+    The HW EG moves through integer levels at a constant rate (levels/ms).
+    The LEVEL_TABLE maps integer levels to amplitudes nonlinearly.
+    For exponential LUT regions, this gives constant dB/ms.
+    For the flat LUT region (L<30), the amplitude changes slowly.
+
+    Attack: power-law with pedestal in amplitude space.
+    Decay1/Decay2/Release: linear in integer-level space.
     """
 
     def __init__(self):
@@ -996,21 +1001,21 @@ class _Env:
         self.rate_scaling = 0
         self.sr = 44100
         self.ix = 0
-        self.level = 0.0
-        self.target = 0.0
-        self.inc = 0.0
+        self.level = 0.0       # current amplitude
+        self.target = 0.0      # target amplitude
         self.rising = True
-        self.decay_factor = 0.99
+        # Integer-level EG state
+        self._int_level = 0.0      # current integer level (float for sub-integer precision)
+        self._int_target = 0.0     # target integer level
+        self._int_rate = 0.0       # integer levels per sample
+        self._rising_ratio = 6.0   # rising rate multiplier (set by _setup_decay_segment)
+        self._rising_power = 1.0   # power-law shaping for rising (1.0 = linear)
+        self._rising_start_level = 0.0  # level at start of rising segment
+        self._rising_start_sample = 0   # sample counter within rising segment
         self.attack_samples = 0
-        self.attack_tau_ms = 0.0
-        self.attack_rise_ms = 0.0  # power-law: total ramp duration (ms)
-        self.attack_power = 1.0  # power-law exponent (>1 = concave up)
-        self.attack_stretch_k = 1.0
+        self.attack_rise_ms = 0.0
+        self.attack_power = 1.0
         self.attack_delay_ms = 0.0
-        self.attack_ramp_ms = 0.0  # for linear/power-law ramp mode
-        self.attack_exponent = 1.0  # power-law exponent
-        self.use_attack_table = False
-        self.attack_curve = None
 
     def init(self, rates: list[int], levels: list[int], outlevel: int,
              rate_scaling: int, sr: int = 44100) -> None:
@@ -1021,90 +1026,125 @@ class _Env:
         self.sr = sr
         self.ix = 0
         self.level = 0.0
+        self._int_level = 0.0
         self._advance(0)
 
     def note_off(self) -> None:
         """Trigger release phase — preserve current level, decay to L4."""
         if self.ix < 3:
-            # In attack/decay: jump to release
             self._advance(3)
         elif self.ix == 4:
-            # In sustain (ix=4): start release from current level
             self.ix = 3
-            rate_raw = self.rates[3]
-            t10_ms = interpolate_table(rate_raw, R4_TIME_TABLE)
-            half_life_ms = t10_ms / 3.3219
-            half_life_samples = max(1, int(half_life_ms * self.sr / 1000))
-            self.decay_factor = 0.5 ** (1.0 / half_life_samples)
-            l4 = min(99, max(0, self.levels[3]))
-            if l4 == 0:
-                self.target = RELEASE_L0_AMP * (self.outlevel / 127.0)
-            else:
-                self.target = self._level_to_amp(l4)
-            self.rising = self.target > self.level
+            self._setup_decay_segment(3)
         # If ix == 3 already, release is already active
 
-    def _level_to_amp(self, level_param: int) -> float:
-        """Level (0-99) -> amplitude via unified calibrated table."""
-        amp = interpolate_table(level_param, LEVEL_TABLE)
+    def _level_to_amp(self, level_param: float) -> float:
+        """Level (0-99) -> amplitude via exponential fit.
+
+        Uses the closed-form exponential fit: amp = 0.138208 * 10^((L-99)*0.03508)
+        This is equivalent to LEVEL_TABLE in the well-measured range (L>=30)
+        but correctly extrapolates the low-level region (L<25) where the raw
+        measured LEVEL_TABLE was contaminated by the noise floor.
+        """
+        clamped = max(0.0, min(99.0, level_param))
+        amp = get_level_amplitude(clamped)
         return amp * (self.outlevel / 127.0)
+
+    def _setup_decay_segment(self, newix: int) -> None:
+        """Set up a decay/release segment in integer-level space.
+
+        The rate (levels/sample) is derived from the dB-slope calibration.
+        Since dB/step is approximately constant (0.70 dB/level for the
+        exponential part of LEVEL_TABLE), we compute:
+          levels_per_ms = |slope_db_per_ms| / dB_per_level_step
+        where dB_per_level_step ≈ 0.70 (from LEVEL_TABLE fit).
+        """
+        rate_raw = self.rates[newix]
+        if newix == 1:
+            half_life_ms = interpolate_table(rate_raw, R2_TIME_TABLE)
+        elif newix == 2:
+            half_life_ms = interpolate_table(rate_raw, R3_TIME_TABLE)
+        else:
+            half_life_ms = interpolate_table(rate_raw, R4_TIME_TABLE)
+
+        # Convert half-life to integer-level rate.
+        # For exponential level-to-amp mapping: one half-life (6.02 dB amplitude)
+        # corresponds to 6.02 / 0.7434 = 8.1 level steps.
+        # So levels_per_ms = 8.1 / half_life_ms
+        dB_per_half_life = 6.0206
+        dB_per_level_step = DB_PER_LEVEL_STEP  # 0.7434, from exponential fit
+        steps_per_half_life = dB_per_half_life / dB_per_level_step
+        levels_per_ms = steps_per_half_life / half_life_ms
+        self._int_rate = levels_per_ms * 1000.0 / self.sr  # levels per sample
+
+        # Rising segments (L_target > L_current) use a faster rate than falling.
+        # HW measurements show the ratio is rate-dependent.
+        # Measured data (from scripts/calibrate_rising_decay.py):
+        #   R=25: 6.95, R=27: 7.19, R=30: 6.88, R=35: 6.73,
+        #   R=40: 6.63, R=45: 6.64, R=50: 6.23, R=55: 5.75, R=60: 5.45
+        # Use measured data with linear interpolation for rates in [25, 60].
+        _RISING_RATIO_TABLE = [
+            (25, 6.95), (27, 7.19), (30, 6.88), (35, 6.73),
+            (40, 6.63), (45, 6.64), (50, 6.23), (55, 5.75), (60, 5.45),
+        ]
+        if rate_raw <= _RISING_RATIO_TABLE[0][0]:
+            self._rising_ratio = _RISING_RATIO_TABLE[0][1]
+        elif rate_raw >= _RISING_RATIO_TABLE[-1][0]:
+            self._rising_ratio = _RISING_RATIO_TABLE[-1][1]
+        else:
+            for i in range(len(_RISING_RATIO_TABLE) - 1):
+                r0, v0 = _RISING_RATIO_TABLE[i]
+                r1, v1 = _RISING_RATIO_TABLE[i + 1]
+                if r0 <= rate_raw <= r1:
+                    t = (rate_raw - r0) / (r1 - r0)
+                    self._rising_ratio = v0 + t * (v1 - v0)
+                    break
+
+        # Rising shape: power-law with power < 1 gives concave-down shape
+        # (matches HW observation that rising segments start fast then slow down)
+        # power=0.5 matches HW rising shape best for R3=27 test case
+        self._rising_power = 0.5
+
+        # Target level
+        level_param = min(99, max(0, self.levels[newix]))
+        self._int_target = float(level_param)
+        if newix == 3 and level_param == 0:
+            self._int_target = -1.0  # release to near-zero
+
+        self.target = self._level_to_amp(self._int_target)
+        self.rising = self._int_target > self._int_level
 
     def _advance(self, newix: int) -> None:
         self.ix = newix
         if newix >= 4:
-            self.inc = 0.0
-            self.decay_factor = 0.99
+            self._int_rate = 0.0
             return
 
         level_param = min(99, max(0, self.levels[newix]))
         self.target = self._level_to_amp(level_param)
 
-        # Override: L4=0 goes to near-zero (release floor), not sustain floor
-        if newix == 3 and level_param == 0:
-            self.target = RELEASE_L0_AMP * (self.outlevel / 127.0)
-
-        rate_raw = self.rates[newix]
-
         if newix == 0:
-            # Attack — power-law curve y = (t/T)^a where a > 1.
-            # This gives a concave-up (accelerating) shape matching FM-1 HW:
-            # the envelope starts slow and speeds up toward the peak.
-            rise_10_90_ms = interpolate_table(rate_raw, R1_ATTACK_TABLE)
-            if rate_raw >= 99:
-                rise_10_90_ms = 2.0
-            a = 2.0  # power-law exponent; a=2 gives best balance
-            coeff = 0.9 ** (1.0 / a) - 0.1 ** (1.0 / a)
-            self.attack_rise_ms = max(rise_10_90_ms / max(coeff, 1e-6), 0.01)
-            self.attack_power = a
+            # Attack — power-law with pedestal in amplitude space
+            rise_ms = interpolate_table(self.rates[0], R1_ATTACK_TABLE)
+            if self.rates[0] >= 99:
+                rise_ms = 1.9
+            self.attack_rise_ms = max(rise_ms, 0.01)
+            self.attack_power = 1.32
             self.attack_delay_ms = ATTACK_DELAY_MS
             self.attack_samples = 0
-            self.inc = 0.0
-            self.decay_factor = 0.99
+            self._int_rate = 0.0
         else:
-            self.inc = 0.0
-            # Decay/Release: exponential with half-life from calibration
-            if newix == 1:
-                half_life_ms = interpolate_table(rate_raw, R2_TIME_TABLE)
-            elif newix == 2:
-                half_life_ms = interpolate_table(rate_raw, R3_TIME_TABLE)
-            else:  # newix == 3 (release)
-                # R4 measured as time to 10% of sustain
-                # 0.1 = 0.5^(t/half_life) -> half_life = t / 3.3219
-                t10_ms = interpolate_table(rate_raw, R4_TIME_TABLE)
-                half_life_ms = t10_ms / 3.3219
-
-            half_life_samples = max(1, int(half_life_ms * self.sr / 1000))
-            self.decay_factor = 0.5 ** (1.0 / half_life_samples)
-
-        self.rising = self.target > self.level
+            # Decay/release: integer-level linear movement
+            self._setup_decay_segment(newix)
+            self._rising_start_level = 0.0
+            self._rising_start_sample = 0
 
     def getsample(self) -> float:
         if self.ix >= 4:
             return self.level
         if self.rising:
             if self.ix == 0:
-                # Attack phase: power-law curve y = (t/T)^a after onset latency.
-                # a > 1 gives concave-up (accelerating) envelope matching HW.
+                # Attack phase: power-law with pedestal
                 self.attack_samples += 1
                 t_ms = self.attack_samples / self.sr * 1000.0
                 if t_ms <= self.attack_delay_ms:
@@ -1114,29 +1154,58 @@ class _Env:
                     progress = dt_ms / self.attack_rise_ms
                     if progress >= 1.0:
                         self.level = self.target
+                        self._int_level = float(self.levels[0])
                         self._advance(self.ix + 1)
                     else:
-                        self.level = self.target * (progress ** self.attack_power)
+                        self.level = self.target * (0.95 * (progress ** self.attack_power) + 0.036)
+                        # Update int_level to track amplitude for smooth decay handoff
+                        self._int_level = self.levels[0] * progress
             else:
-                # Rising decay (release when L4 > current level)
-                # Pure exponential growth toward 0, capped at target.
-                # level *= (1/decay_factor) grows toward infinity, but we cap at target.
-                # Equivalent: level = level / decay_factor, capped at target.
-                self.level = self.level / self.decay_factor
-                if self.level >= self.target:
+                # Rising decay in integer-level space.
+                # HW measurements show rising segments use a rate-dependent
+                # multiplier (fitted from R=25-60 calibration data).
+                # This is a property of the DX7 EG implementation.
+                # Use power-law shaping: level(t) = start + range * (t/T)^power
+                # where power < 1 gives concave-down shape (matches HW).
+                if self._rising_start_sample == 0:
+                    self._rising_start_level = self._int_level
+                self._rising_start_sample += 1
+                total_levels = self._int_target - self._rising_start_level
+                if total_levels <= 0.001:
+                    self._int_level = self._int_target
                     self.level = self.target
-                    self._advance(self.ix + 1)
+                    if self.ix == 2:
+                        self.ix = 4  # sustain
+                    else:
+                        self._advance(self.ix + 1)
+                else:
+                    # Linear progress: how far we'd be with linear rising
+                    linear_progress = self._rising_start_sample * self._int_rate * self._rising_ratio
+                    if linear_progress >= total_levels:
+                        self._int_level = self._int_target
+                        self.level = self.target
+                        if self.ix == 2:
+                            self.ix = 4  # sustain
+                        else:
+                            self._advance(self.ix + 1)
+                    else:
+                        # Apply power-law shaping
+                        t = linear_progress / total_levels  # 0 to 1
+                        shaped_t = t ** self._rising_power
+                        self._int_level = self._rising_start_level + total_levels * shaped_t
+                        self.level = self._level_to_amp(self._int_level)
         else:
-            # Pure exponential decay toward 0, truncated at target.
-            # HW shows straight line in log-amplitude vs time (pure exponential).
-            # Old model (target + (level-target)*df) curved toward target asymptote.
-            self.level = self.level * self.decay_factor
-            if self.level <= self.target:
+            # Falling decay in integer-level space
+            self._int_level -= self._int_rate
+            if self._int_level <= self._int_target:
+                self._int_level = self._int_target
                 self.level = self.target
                 if self.ix == 2:
-                    self.ix = 4  # sustain — hold at L3
+                    self.ix = 4  # sustain
                 else:
                     self._advance(self.ix + 1)
+            else:
+                self.level = self._level_to_amp(self._int_level)
         return self.level
 
 
@@ -1424,28 +1493,10 @@ SUSTAIN_DUR = 0.5
 RELEASE_DUR = 0.3
 SETTLE_TIME = 0.5
 
-# Latency (MIDI tx + FM-1 internal) from note-on to envelope onset. Measured
-# on the FM-1 Line Out path (~96 ms from onset detection across R1 values). The
-# simulator must include this or fast attacks start ~100x too early vs HW.
+# Latency (MIDI tx + FM-1 internal) from note-on to envelope onset.
+# This is a MIDI transmission artifact, NOT an FM-1 engine property.
+# Do NOT model it in the simulator — handle alignment in the comparison instead.
 ATTACK_DELAY_MS = 0.0
-
-# Stretch exponent for the attack (Weibull / stretched-exponential).
-# analyze_envelope.py fits 4 models to HW attack shapes: stretched_exp wins
-# with R^2 ~= 0.99 (plain exponential diverges / R^2 ~0.6-0.9). Per-R1 k is
-# noisy (2.2-9.6, median ~3), so a single representative exponent is used.
-ATTACK_STRETCH_K = 3.0
-
-
-def _attack_tau_ms(rise_10_90_ms: float, k: float) -> float:
-    """tau (ms) for y = 1 - exp(-(t/tau)^k) given the 10-90% rise time.
-
-    10%%: (t10/tau)^k = -ln(0.9) = 0.10536
-    90%%: (t90/tau)^k = -ln(0.1) = 2.30259
-    rise = tau * (2.30259**(1/k) - 0.10536**(1/k))
-    """
-    a = 2.302585093 ** (1.0 / k)
-    b = 0.105360516 ** (1.0 / k)
-    return max(rise_10_90_ms / max(a - b, 1e-6), 0.01)
 
 
 

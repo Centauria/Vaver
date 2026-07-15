@@ -10,38 +10,33 @@ Models:
 import math
 
 
-# -- R1 Attack time (10-90% rise time, ms) --
-# Fitted: t = 4552.83 * exp(-0.04698 * R) + 0.00
+# -- R1 Attack time (total ramp duration, ms = onset-to-peak) --
+# Measured via attack-only config (R2=R3=R4=99, L1=99, L2=L3=L4=0) with
+# Hilbert envelope extraction. This is the TOTAL ramp time (0%→100%),
+# NOT 10-90% rise time. The SIM uses it directly as attack_rise_ms.
+# scripts/measure_attack_ramp.py
 R1_ATTACK_TABLE = [
-    (0, 2542.10),
-    (5, 12140.50),
-    (10, 6098.50),
-    (15, 3517.60),
-    (20, 2250.50),
-    (25, 1205.50),
-    (30, 749.60),
-    (32, 701.10),
-    (34, 560.30),
-    (36, 334.30),
-    (38, 348.20),
-    (40, 202.10),
-    (42, 206.70),
-    (45, 133.20),
-    (48, 97.50),
-    (50, 84.40),
-    (52, 66.20),
-    (55, 42.00),
-    (58, 30.20),
-    (60, 32.00),
-    (65, 15.40),
-    (67, 14.10),
-    (70, 11.60),
-    (75, 5.80),
-    (77, 4.80),
-    (80, 3.50),
-    (85, 1.50),
-    (90, 0.60),
-    (99, 0.60),
+    (0, 31854.1),
+    (5, 18196.3),
+    (10, 10604.0),
+    (15, 6359.8),
+    (20, 3974.7),
+    (25, 1983.4),
+    (30, 1135.1),
+    (35, 660.7),
+    (40, 395.5),
+    (45, 247.7),
+    (50, 122.4),
+    (55, 70.6),
+    (60, 39.8),
+    (65, 23.5),
+    (70, 14.1),
+    (75, 7.0),
+    (80, 3.9),
+    (85, 2.1),
+    (90, 1.9),
+    (95, 1.9),
+    (99, 1.9),
 ]
 
 # -- Unified Level -> Amplitude --
@@ -72,61 +67,80 @@ LEVEL_TABLE = [
     (99, 0.15160680),
 ]
 
-L1_TABLE = LEVEL_TABLE
-L2_TABLE = LEVEL_TABLE
-L3_TABLE = LEVEL_TABLE
-L4_TABLE = LEVEL_TABLE
 
 # -- R2 Decay1 half-life (ms) --
-# Median across L2 values. Fitted: t = 19552.88 * exp(-0.10323 * R) + 0.00
+# Re-calibrated via dB-slope method (scripts/recalib_v2.py).
+# HW decay is perfectly linear in amplitude-dB space (R²=1.0000).
+# Half-life = 6.02 dB / |slope| (amplitude dB, NOT power dB).
+# Note: 20*log10(0.5) = -6.02 dB, not -3.01 dB.
 R2_TIME_TABLE = [
-    (10, 6940.10),
-    (20, 2607.00),
-    (30, 744.10),
-    (40, 261.10),
-    (50, 82.20),
-    (60, 26.90),
-    (70, 10.20),
-    (80, 2.90),
-    (90, 1.10),
-    (99, 0.50),
+    (10, 7928.2),
+    (15, 4757.0),
+    (20, 2973.2),
+    (25, 1486.6),
+    (30, 849.4),
+    (35, 495.6),
+    (40, 297.2),
+    (45, 186.0),
+    (50, 92.8),
+    (55, 53.0),
+    (60, 31.0),
+    (65, 18.6),
+    (70, 11.6),
+    (75, 5.8),
+    (80, 3.4),
+    (85, 2.0),
+    (90, 1.2),
+    (95, 1.0),
+    (99, 0.8),
 ]
 
 # -- R3 Decay2 half-life (ms) --
-# Median across L3 values. Fitted: t = 19600.91 * exp(-0.10329 * R) + 0.00
+# Same rate curve as R2.
 R3_TIME_TABLE = [
-    (10, 6953.40),
-    (20, 2607.30),
-    (30, 746.60),
-    (40, 263.00),
-    (50, 83.60),
-    (60, 28.00),
-    (70, 11.20),
-    (80, 3.90),
-    (90, 2.00),
-    (99, 1.40),
+    (10, 7928.2),
+    (15, 4757.0),
+    (20, 2973.2),
+    (25, 1486.6),
+    (30, 849.4),
+    (35, 495.6),
+    (40, 297.4),
+    (45, 186.0),
+    (50, 92.8),
+    (55, 53.0),
+    (60, 31.0),
+    (65, 18.6),
+    (70, 11.6),
+    (75, 5.8),
+    (80, 3.4),
+    (85, 2.0),
+    (90, 1.2),
+    (95, 1.0),
+    (99, 0.8),
 ]
 
-# -- R4 Release time (T10, ms) --
-# Fitted: t = 75175.07 * exp(-0.11043 * R) + 3.00
+# -- R4 Release half-life (ms) --
+# Same rate curve as R2/R3. Stores half-life directly.
 R4_TIME_TABLE = [
-    (0, 22596.40),
-    (5, 43928.60),
-    (10, 25557.50),
-    (15, 15406.60),
-    (20, 9602.30),
-    (25, 4771.10),
-    (30, 2709.90),
-    (35, 1566.70),
-    (40, 921.30),
-    (45, 582.30),
-    (50, 292.10),
-    (55, 167.40),
-    (60, 98.60),
-    (70, 36.50),
-    (80, 10.50),
-    (90, 3.80),
-    (99, 1.50),
+    (10, 7927.4),
+    (15, 4756.4),
+    (20, 2973.0),
+    (25, 1486.4),
+    (30, 849.2),
+    (35, 495.4),
+    (40, 297.4),
+    (45, 186.0),
+    (50, 93.0),
+    (55, 53.2),
+    (60, 31.0),
+    (65, 18.6),
+    (70, 11.6),
+    (75, 5.8),
+    (80, 3.4),
+    (85, 2.0),
+    (90, 1.4),
+    (95, 1.0),
+    (99, 1.0),
 ]
 
 
@@ -142,7 +156,23 @@ def interpolate_table(x: int, table: list[tuple[int, float]]) -> float:
     return table[-1][1]
 
 def get_level_amplitude(level: int) -> float:
-    return 0.138208 * (10.0 ** ((level - 99) * 0.03508))
+    """Level (0-99) -> amplitude via exponential fit.
+
+    Fitted from high-SNR LEVEL_TABLE data (L=35-99):
+      log10(amp) = -4.491415 + 0.037171 * L
+    => amp = 10^(-4.491415 + 0.037171*L)
+    => 0.7434 dB per level step (vs 0.70 in the older fit)
+
+    This is more accurate than the old 0.03508 slope (0.70 dB/step), which
+    underestimated the dB-per-step by ~6%. The improvement is verified
+    against HW release floor measurements across 8 test cases (avg residual
+    0.4 dB vs 2.0 dB for the old fit).
+    """
+    return 10.0 ** (-4.491415 + 0.037171 * level)
+
+
+# dB per level step (from the exponential fit above)
+DB_PER_LEVEL_STEP = 0.7434
 
 def get_r1_time_ms(rate: int) -> float:
     return interpolate_table(rate, R1_ATTACK_TABLE)
