@@ -1,19 +1,19 @@
 OP1:
   Rate 1: 99
-  Rate 2: 10
-  Rate 3: 27
-  Rate 4: 71
+  Rate 2: 99
+  Rate 3: 99
+  Rate 4: 99
   Level 1: 99
-  Level 2: 88
-  Level 3: 0
-  Level 4: 0
+  Level 2: 99
+  Level 3: 99
+  Level 4: 99
   Detune: 0
-  FreqCoarse: 8
+  FreqCoarse: 31
   FreqFine: 0
   OscMode: Ratio
   A ModSense: 0
   KeyVelocity: 0
-  Out Level: 0
+  Out Level: 60
   L Depth: 0
   R Depth: 0
   BreakPoint: A-1
