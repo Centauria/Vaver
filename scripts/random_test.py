@@ -45,7 +45,7 @@ SR = 44100
 NOTE = 60
 VELOCITY = 100
 OUTPUT_DIR = "results/random_test"
-MAX_ERR_DB = 3.0  # PASS if decay/release dB-RMS error <= 3dB
+MAX_ERR_DB = 2.0  # PASS if decay/release dB-RMS error <= 2dB
 NOISE_FLOOR = 0.0003
 _OP6 = 105
 _P = {"r1": 0, "r2": 1, "r3": 2, "r4": 3, "l1": 4, "l2": 5, "l3": 6, "l4": 7, "ol": 16}
@@ -149,6 +149,16 @@ def compute_carrier_freq(midi_note, freq_coarse, freq_fine):
     base_hz = 440.0 * (2.0 ** ((midi_note - 69) / 12.0))
     coarse = freq_coarse if freq_coarse > 0 else 0.5
     return base_hz * coarse * (100.0 + freq_fine) / 100.0
+
+
+def compute_op1_freq(base_voice, midi_note=60):
+    """OP1 参考载波频率 (onset 检测用，永远 instant attack, 不随测试参数变化)."""
+    op1 = base_voice["OP1"]
+    base_hz = 440.0 * (2.0 ** ((midi_note - 69) / 12.0))
+    coarse = op1.get("FreqCoarse", 31)
+    fine = op1.get("FreqFine", 0)
+    coarse = coarse if coarse > 0 else 0.5
+    return base_hz * coarse * (100.0 + fine) / 100.0
 
 
 def _resample_segment(segment, n_pts):
@@ -854,26 +864,25 @@ def run_single_test(midi, cap, base_voice, test_idx, test_params):
     hw_env_s = smooth_env(hw_env)
     sim_env_s = smooth_env(sim_env)
 
+    # ── OP1 参考载波: 独立提取，仅用于 onset 检测 ──
+    # OP1 固定 instant attack (R1=99), ~8109 Hz, 远离 OP6 (2093 Hz)
+    # 用 OP1 做 onset 检测不受 OP6 参数影响，完后 OP1 带通信号被抛弃
+    op1_hz = compute_op1_freq(base_voice, NOTE)
+    hw_op1, _ = bandpass_hilbert(hw_mono, SR, op1_hz)
+    hw_op1_s = smooth_env(hw_op1)
+
     rates = [test_params["Rate 1"], test_params["Rate 2"], test_params["Rate 3"], test_params["Rate 4"]]
     levels = [test_params["Level 1"], test_params["Level 2"], test_params["Level 3"], test_params["Level 4"]]
 
     theory = _theoretical_stage_timing(rates, levels, note_off_time, duration)
     step1_ms = theory["dur_ms"]["step1"]
 
-    hw_onset_shift_coarse = find_hw_onset_idx(hw_env_s, sr=SR)
-    hw_onset_shift, fit_score = refine_hw_onset_with_sim(
-        hw_env=hw_env_s,
-        sim_env=sim_env_s,
-        sr=SR,
-        coarse_shift=hw_onset_shift_coarse,
-        step1_ms=step1_ms,
-        note_off_idx=int(round(note_off_time * SR)),
-    )
+    # OP1 onset: 阶跃信号直接用粗检测，不做 grid-search refinement
+    # （refine_hw_onset_with_sim 在 USB AM artifact 下会找错局部最小值）
+    hw_onset_shift = find_hw_onset_idx(hw_op1_s, sr=SR)
     print(
-        f"    HW onset detect: shift={hw_onset_shift} samples "
-        f"({hw_onset_shift * 1000.0 / SR:.1f}ms), "
-        f"coarse={hw_onset_shift_coarse} ({hw_onset_shift_coarse * 1000.0 / SR:.1f}ms), "
-        f"step1_fit_score={fit_score:.4f}, method=windowed+sim_step1_fit"
+        f"    HW onset detect (OP1 ref): shift={hw_onset_shift} samples "
+        f"({hw_onset_shift * 1000.0 / SR:.1f}ms)"
     )
 
     print(f"    Comparing (carrier={carrier_hz:.0f}Hz)...")
