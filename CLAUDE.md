@@ -173,35 +173,35 @@ ratio = (100 + FreqFine) / 100
 
 **关键认知**：声卡录音的绝对电平值无法代表 FM-1 实际输出的绝对电平（声卡增益不确定）。Level 表值是路径绑定的，但 random_test 的 hw_peak/sim_peak 归一化消除了这个问题。measure_half_life 不应依赖 target_amplitude（路径污染）。
 
-### 6. 随机测试与验证（2026-07-15）
+### 6. 随机测试与验证（2026-07-16）
 
 **测试脚本**：`scripts/random_test.py`
 
-10 次随机参数测试（OP6 Rate1-4/Level1-4），对比 HW vs SIM：
+**Preset**：`128 SINE.yaml` — Algorithm 32（全 OP 相加），OP1 固定 instant attack (R1=99, FreqCoarse=31, OutLevel=60) 作为 onset 参考载波；OP2-OP5 静音 (OutLevel=0)；OP6 为被测 OP (FreqCoarse=8, EG 参数随机)。
 
-**Onset 检测（SIM-informed）**：
-- SIM-informed estimate: `onset ≈ peak_idx - attack_duration_samples`
-- 快 attack（step1 < 20ms）跳过 refinement，直接使用 SIM-informed estimate
-- 慢 attack 使用 coarse-to-fine grid search refinement
+**Onset 检测（OP1 参考载波）**：
+- 从 HW 录音中 bandpass 提取 OP1 频段 (~8109 Hz, ±1000Hz)
+- OP1 永远是 instant attack 阶跃信号，不受 OP6 参数变化影响
+- 只用 `find_hw_onset_idx()` 阈值检测，不做 grid-search refinement
+- OP1 频段与 OP6 (2093 Hz) 远隔，4 阶 Butterworth 自然分离
+- 一致性：10 测试 onset shift 标准差 < ±2ms
 
 **评分方法（shape-invariant + gain-tuning）**：
-- **主评分（shape-invariant）**：peak-normalized, time-from-peak, 完全不受 onset timing 影响
-- **参考评分（gain-tuning）**：output_gain 作为自由参数，通过 least squares 找到最优增益，检测绝对振幅误差
+- **主评分（gain-tuning）**：output_gain 作为自由参数，通过 least squares 找到最优增益，检测绝对振幅误差
+- **参考评分（shape-invariant）**：peak-normalized, time-from-peak, 完全不受 onset timing 影响
 - **Hilbert 包络**：载波附近带通滤波后取解析信号幅度
-- **Stage-wise landmarking**：按 `0->L1`, `L1->L2`, `L2->L3`, `L3->L4` 四个阶段切分
 - **dB-space RMS**：每个阶段单独重采样后，在 dB 空间计算 RMS 误差
-- **L4 是终点电平，不是 0**：最后一段是 release 到 L4 plateau，而不是衰减到静音
 
-**结果（9/10 通过，threshold 3dB）**：
-- 8/10 测试 decay+release 误差 < 3dB
-- T9 正确 FAIL（decay_err=5.27dB，release_err=0.05dB，gain_err≈shape_err=11dB）
-- 平均 decay 误差 1.37dB，平均 release 误差 0.58dB
+**结果（9/10 通过，threshold 2dB, seed=42）**：
+- 9/10 测试 decay+release 误差 < 2dB
+- T7 FAIL（decay_err=2.62dB, R1=36,R2=42,R3=74,R4=42,L2=50,L3=25,L4=66）：R1_ATTACK_TABLE 中 R1=36 理论值 (608ms) 与 HW 实测 (896ms) 偏差 47%
+- 平均 decay 误差 0.73dB，平均 release 误差 0.53dB
 
 **校准—模拟器闭环（Line Out 路径）**：
 ```
 uv run python scripts/calibrate_lineout.py --phase all    # 测量硬件
 uv run python scripts/calibrate_lineout.py --phase update  # 生成 envelope_data.py
-uv run python scripts/random_test.py --num-tests 10         # 验证
+uv run python scripts/random_test.py --num-tests 10 --seed 42  # 验证
 ```
 
 ## 关键文件说明
@@ -308,11 +308,12 @@ uv run vaver test sysex-params --from-param 0 --to-param 155
 - [x] 攻击形状改进：power-law y=(t/T)²（concave-up 加速曲线，匹配 HW）
 - [x] Hilbert 包络 R1 校准（29点，替代 RMS 方法）
 - [x] 去噪（bandpass + Hilbert 载波分离）
-- [x] 最优 onset 对齐（1s 互相关 ±0.3s 双方向）
+- [x] 最优 onset 对齐 → 已升级为 OP1 参考载波法
 - [x] R2/R3 快速衰减修正（≥60 缩放 0.2-0.3×）
 - [x] find_lineout_device（排除麦克风误选）
 - [x] filtfilt vs sosfilt 验证（sosfilt 完全够用，cc_lag=0ms）
 - [x] power-law vs 指数衰减验证（指数在所有速率上胜出）
+- [x] onset 检测校准：OP1 参考载波 + 粗检测，一致性 ±2ms
 - [x] 衰减公式改为纯指数 toward 0 + 截断（修复对数振幅曲线弯曲）
 - [x] measure_half_life 不依赖 target（消除路径污染，半衰期路径无关）
 - [x] Rubix22 全表重校准（Level/R1/R2/R3/R4，Hilbert 包络）
@@ -325,3 +326,5 @@ uv run vaver test sysex-params --from-param 0 --to-param 155
 - [ ] 验证 OP 非 EG 参数（Output Level, PM Coarse/Fine）
 - [ ] 低电平测试（L<50）RMS 归一化评分改进
 - [ ] 生成 `src/vaver/midi/fm1_params.py` 常量文件
+- [ ] R1_ATTACK_TABLE 中 R1=36 校准（理论 608ms vs HW 实测 896ms，偏差 47%）
+- [ ] 迁移到 Mac：蓝牙 MIDI + Rubix Line In，避开 USB 噪声

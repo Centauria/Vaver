@@ -304,3 +304,25 @@ ratio = (100 + FreqFine) / 100
 - 先测 Level 再测 Rate
 - Level 测量：用极端 Rate 配置让 attack/decay 瞬间完成
 - Rate 测量：用 10-90% rise time（attack）或 time to 10% of peak（decay/release）
+
+### OP1 参考载波 onset 检测（2026-07-16）
+
+#### 问题
+之前的 onset 检测在 OP6 包络上进行，当 OP6 attack 慢（R1 低值）时阈值失准，
+导致 segment 切分不准。
+
+#### 方案
+在 `128 SINE.yaml` 中将 OP1 固定为 instant attack (R1=99, L1=99,
+FreqCoarse=31, OutLevel=60)，作为 onset 参考载波。OP2-OP5 静音。Algorithm 32
+保证所有 OP 相加到输出。
+
+- OP1 载波 ~8109 Hz，与 OP6 (~2093 Hz) 远隔，bandpass Hilbert 自然分离
+- OP1 永远 instant attack，是干净的阶跃信号
+- onset 直接用 `find_hw_onset_idx()` 在 OP1 包络上阈值检测
+- 10 次测试 onset 标准差 < ±2ms（vs 旧方法 ±44ms）
+
+#### 验证
+`uv run python scripts/random_test.py --seed 42 --num-tests 10`
+- onset: 107.3-109.5ms，一致性好
+- 9/10 通过 @ 2.0dB 阈值
+- T7 残留失败来自模型偏差（R1=36 理论 608ms vs HW 实测 896ms）
